@@ -5,6 +5,21 @@
 #include <string.h>
 #include <sys/stat.h>
 
+int buffer_init(byte_buffer* buffer_addr, size_t cap){
+    if(cap == 0)
+        return -1;
+
+
+    buffer_addr->data = calloc(1, cap);
+    if(!buffer_addr)
+        return -1;
+
+    buffer_addr->len = 0;
+    buffer_addr->cap = cap;
+    buffer_addr->offset = 0;
+    return 1;
+}
+
 byte_buffer* byte_buffer_init(size_t cap, size_t data_len){
     if(cap == 0)
         return NULL;

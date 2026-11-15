@@ -39,5 +39,6 @@ typedef struct{
 int tracker_create_tracker_info(torrent_metadata* tm,uint8_t* peer_id, tracker_info** out, error_t *err);
 int tracker_create_http_url(tracker_info* info, byte_buffer** out, error_t *err);
 
+int tracker_get_peers(byte_buffer* bb, tracker_info *ti, byte_buffer** out, error_t *err);
 
 #endif

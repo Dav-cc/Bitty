@@ -14,8 +14,11 @@ typedef enum {
     ERR_INVALID_URL,
     ERR_INVALID_TORRENT_FILE,
     ERR_INVALID_TRACKER_RESPONSE,
+    ERR_INVALID_IP_ADDRESS,
+    ERR_CONNECTION_FAILED,
+    ERR_SOCKET_CREATION,
+    ERR_EPOLL,
 } error_code;
-
 
 /*
  * logging have 4 stages

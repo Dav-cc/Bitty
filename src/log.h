@@ -22,17 +22,12 @@ typedef enum {
 
 /*
  * logging have 4 stages
- * debug: highst stage and all logs shown and used for monitoring almost every thing 
- * error: only errors (critical or non critical) shown 
+ * debug: highst stage and all logs shown and used for monitoring almost every thing
+ * error: only errors (critical or non critical) shown
  * warning and info: tracking every stage in Bitty like diffrent phases and . . .
  */
 
-typedef enum {
-    ll_debug,
-    ll_error,
-    ll_warning,
-    ll_info
-}log_level;
+typedef enum { ll_debug, ll_error, ll_warning, ll_info } log_level;
 
 /*
  * every bug in Bitty most have this fields
@@ -40,8 +35,7 @@ typedef enum {
 typedef struct {
     error_code ecode;
     int any_err;
-}error_t;
-
+} error_t;
 
 void log_msg(log_level ll, const char* str, ...);
 

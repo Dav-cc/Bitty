@@ -2,28 +2,26 @@
 #include "buffer.h"
 #include "log.h"
 #include <assert.h>
-#include <stdint.h>
-#include <string.h>
-#include <stdlib.h>
 #include <openssl/sha.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
-
-static int8_t is_digit(byte_buffer *bb){
-    if(bb->data[bb->offset] >= '0' && bb->data[bb->offset] <= '9')
+static int8_t is_digit(byte_buffer* bb) {
+    if (bb->data[bb->offset] >= '0' && bb->data[bb->offset] <= '9')
         return 1;
     return 0;
 }
 
-static int8_t is_numeric_start(const uint8_t *data, uint8_t* is_neg){
-    if(data[0] == '-')
+static int8_t is_numeric_start(const uint8_t* data, uint8_t* is_neg) {
+    if (data[0] == '-')
         *is_neg = 1;
-    if(data[0] == '-' || (data[0] >= '0' && data[0] <= '9'))
+    if (data[0] == '-' || (data[0] >= '0' && data[0] <= '9'))
         return 1;
     return 0;
 }
- 
-static byte_dict *dict_next(byte_dict *current)
-{
+
+static byte_dict* dict_next(byte_dict* current) {
     current->next_kv = calloc(1, sizeof(byte_dict));
     if (current->next_kv == NULL)
         return NULL;
@@ -31,9 +29,7 @@ static byte_dict *dict_next(byte_dict *current)
     return current->next_kv;
 }
 
-
-static byte_list *list_next(byte_list *current)
-{
+static byte_list* list_next(byte_list* current) {
     current->next_element = calloc(1, sizeof(byte_list));
     if (current->next_element == NULL)
         return NULL;
@@ -42,28 +38,27 @@ static byte_list *list_next(byte_list *current)
 }
 
 // this function extracts integer values in a stream of bytes untill dlimeter
-int extract_int_val(byte_buffer* bb, uint8_t dlim, int64_t* out, error_t* err){
+int extract_int_val(byte_buffer* bb, uint8_t dlim, int64_t* out, error_t* err) {
     uint8_t is_negative = 0;
-    if(out == NULL || bb == NULL || bb->data ==NULL || !is_numeric_start(bb->data + bb->offset, &is_negative)){
-        log_msg(ll_error,"Offset error or buffer is NULL"); 
+    if (out == NULL || bb == NULL || bb->data == NULL || !is_numeric_start(bb->data + bb->offset, &is_negative)) {
+        log_msg(ll_error, "Offset error or buffer is NULL");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
     }
 
-
     int64_t value = 0;
 
     if (is_negative) {
-      bb->offset++;
+        bb->offset++;
     }
 
-    while(bb->offset < bb->len && bb->data[bb->offset] != dlim){
+    while (bb->offset < bb->len && bb->data[bb->offset] != dlim) {
         uint8_t digit = bb->data[bb->offset] - '0';
 
         // value <= INT64_MAX => value * 10 + digit <= INT64_MAX => value <= (INT64_MAX - digit)/ 10
-        if(value > (INT64_MAX - digit) / 10){
-            log_msg(ll_error,"Overflow: value is bigger than INT64_MAX"); 
+        if (value > (INT64_MAX - digit) / 10) {
+            log_msg(ll_error, "Overflow: value is bigger than INT64_MAX");
             err->any_err = 1;
             err->ecode = ERR_IO;
             return -1;
@@ -71,17 +66,17 @@ int extract_int_val(byte_buffer* bb, uint8_t dlim, int64_t* out, error_t* err){
         value = value * 10 + digit;
         bb->offset++;
     }
-    if(is_negative){
+    if (is_negative) {
         value = (-(value));
     }
     *out = value;
     return 0;
 }
 
-int bencode_parse_int(byte_buffer* bb, int64_t* out, error_t* err){
+int bencode_parse_int(byte_buffer* bb, int64_t* out, error_t* err) {
     int64_t val;
-    if(bb == NULL ||bb->data == NULL || bb->data[bb->offset] != 'i'){
-        log_msg(ll_error,"Offset error or buffer is NULL"); 
+    if (bb == NULL || bb->data == NULL || bb->data[bb->offset] != 'i') {
+        log_msg(ll_error, "Offset error or buffer is NULL");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
@@ -90,16 +85,16 @@ int bencode_parse_int(byte_buffer* bb, int64_t* out, error_t* err){
     bb->offset++;
 
     int res = extract_int_val(bb, 'e', &val, err);
-    if(res == -1){
-        // in here we got our error struct and not chnging it 
+    if (res == -1) {
+        // in here we got our error struct and not chnging it
         // just simply return with -1
         return -1;
     }
     if (bb->offset >= bb->len || bb->data[bb->offset] != 'e') {
-        log_msg(ll_error,"Offset error or buffer is NULL"); 
+        log_msg(ll_error, "Offset error or buffer is NULL");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
-      return -1;
+        return -1;
     }
 
     *out = val;
@@ -109,21 +104,21 @@ int bencode_parse_int(byte_buffer* bb, int64_t* out, error_t* err){
     return 0;
 }
 
-int bencode_parse_string(byte_buffer* bb, byte_slice** out, error_t* err){
+int bencode_parse_string(byte_buffer* bb, byte_slice** out, error_t* err) {
     uint8_t dc;
     int64_t slen = 0;
-    if(bb == NULL || bb->len == 0 || bb->data == NULL || !is_numeric_start(bb->data + bb->offset, &dc)){
-        log_msg(ll_error,"String Length Negative or not valid"); 
+    if (bb == NULL || bb->len == 0 || bb->data == NULL || !is_numeric_start(bb->data + bb->offset, &dc)) {
+        log_msg(ll_error, "String Length Negative or not valid");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
     }
     int res = extract_int_val(bb, ':', &slen, err);
-    if(res == -1){
+    if (res == -1) {
         return -1;
     }
-    if(bb->data[bb->offset] != ':'){
-        log_msg(ll_error,"Invalid String Format"); 
+    if (bb->data[bb->offset] != ':') {
+        log_msg(ll_error, "Invalid String Format");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
@@ -132,8 +127,8 @@ int bencode_parse_string(byte_buffer* bb, byte_slice** out, error_t* err){
     bb->offset++;
 
     byte_slice* bs = calloc(1, sizeof(byte_slice));
-    if(!bs){
-        log_msg(ll_error,"No Memory"); 
+    if (!bs) {
+        log_msg(ll_error, "No Memory");
         err->any_err = 1;
         err->ecode = ERR_OUT_OF_MEMORY;
         return -1;
@@ -146,9 +141,9 @@ int bencode_parse_string(byte_buffer* bb, byte_slice** out, error_t* err){
     return 0;
 }
 
-int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
-    if(bb == NULL || bb->data == NULL || bb->len == 0 ||bb->data[bb->offset] != 'l' ){
-        log_msg(ll_error,"String Length Negative or not valid"); 
+int bencode_parse_list(byte_buffer* bb, byte_list** out, error_t* err) {
+    if (bb == NULL || bb->data == NULL || bb->len == 0 || bb->data[bb->offset] != 'l') {
+        log_msg(ll_error, "String Length Negative or not valid");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
@@ -157,8 +152,8 @@ int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
     bb->offset++;
 
     byte_list* bl = calloc(1, sizeof(byte_list));
-    if(!bl){
-        log_msg(ll_error,"No memory"); 
+    if (!bl) {
+        log_msg(ll_error, "No memory");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
@@ -167,37 +162,36 @@ int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
 
     // whats the element type ?!
 
-    while(bb->offset < bb->len && bb->data[bb->offset] != 'e'){
-        if(bb->data[bb->offset] == 'i'){
+    while (bb->offset < bb->len && bb->data[bb->offset] != 'e') {
+        if (bb->data[bb->offset] == 'i') {
             int64_t val;
             int res = bencode_parse_int(bb, &val, err);
 
-            if(res == -1){
+            if (res == -1) {
                 return -1;
             }
             bl->type = BENCODE_INT;
             bl->i = val;
 
             bl = list_next(bl);
-            if(!bl){
+            if (!bl) {
                 log_msg(ll_error, "No memory");
                 err->any_err = 1;
                 err->ecode = ERR_OUT_OF_MEMORY;
                 return -1;
             }
             continue;
-        }
-        else if(bb->data[bb->offset] == 'l'){
+        } else if (bb->data[bb->offset] == 'l') {
             byte_list* bll;
-            int res = bencode_parse_list(bb, &bll, err); 
-            if(res == -1){
+            int res = bencode_parse_list(bb, &bll, err);
+            if (res == -1) {
                 return -1;
             }
             bl->type = BENCODE_LIST;
             bl->l = bll;
 
             bl = list_next(bl);
-            if(!bl){
+            if (!bl) {
 
                 log_msg(ll_error, "No memory");
                 err->any_err = 1;
@@ -206,18 +200,17 @@ int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
             }
 
             continue;
-        }
-        else if(bb->data[bb->offset] == 'd'){
+        } else if (bb->data[bb->offset] == 'd') {
             byte_dict* bd;
             int res = bencode_parse_dict(bb, &bd, err);
-            if(res != 0)
+            if (res != 0)
                 return -1;
 
             bl->type = BENCODE_DICT;
             bl->d = bd;
 
             bl = list_next(bl);
-            if(!bl){
+            if (!bl) {
 
                 log_msg(ll_error, "No memory");
                 err->any_err = 1;
@@ -226,11 +219,10 @@ int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
             }
 
             continue;
-        }
-        else if(is_digit(bb)){
+        } else if (is_digit(bb)) {
             byte_slice* bs;
             int res = bencode_parse_string(bb, &bs, err);
-            if(res == -1){
+            if (res == -1) {
                 return -1;
             }
 
@@ -238,7 +230,7 @@ int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
             bl->s = *bs;
 
             bl = list_next(bl);
-            if(!bl){
+            if (!bl) {
                 log_msg(ll_error, "No memory");
                 err->any_err = 1;
                 err->ecode = ERR_OUT_OF_MEMORY;
@@ -246,9 +238,8 @@ int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
             }
 
             continue;
-        }
-        else{
-            log_msg(ll_error,"Not Valid Bencode"); 
+        } else {
+            log_msg(ll_error, "Not Valid Bencode");
             err->any_err = 1;
             err->ecode = ERR_BENCODE_INVALID;
             return -1;
@@ -256,94 +247,91 @@ int bencode_parse_list(byte_buffer* bb,byte_list** out, error_t* err){
     }
 
     if (bb->offset >= bb->len) {
-            log_msg(ll_error,"offset bigger than length"); 
-            err->any_err = 1;
-            err->ecode = ERR_BENCODE_INVALID;
-            return -1;
+        log_msg(ll_error, "offset bigger than length");
+        err->any_err = 1;
+        err->ecode = ERR_BENCODE_INVALID;
+        return -1;
     }
     bb->offset++;
     *out = bl_head;
     return 0;
 }
 
-int bencode_parse_dict(byte_buffer* bb, byte_dict** out, error_t* err){
-    if(bb == NULL || bb->data == NULL || bb->len == 0|| bb->offset > bb->len ||bb->data[bb->offset] != 'd'){
-            log_msg(ll_error,"Offset error or buffer is NULL"); 
-            err->any_err = 1;
-            err->ecode = ERR_BENCODE_INVALID;
-            return -1;
-
+int bencode_parse_dict(byte_buffer* bb, byte_dict** out, error_t* err) {
+    if (bb == NULL || bb->data == NULL || bb->len == 0 || bb->offset > bb->len || bb->data[bb->offset] != 'd') {
+        log_msg(ll_error, "Offset error or buffer is NULL");
+        err->any_err = 1;
+        err->ecode = ERR_BENCODE_INVALID;
+        return -1;
     }
     bb->offset++;
 
     // we are on the first key now and keys are string types
     byte_dict* bd_head = calloc(1, sizeof(byte_dict));
-    if(bd_head == NULL){
-        log_msg(ll_error,"No Memory for bd_head"); 
+    if (bd_head == NULL) {
+        log_msg(ll_error, "No Memory for bd_head");
         err->any_err = 1;
         err->ecode = ERR_OUT_OF_MEMORY;
         return -1;
     }
     byte_dict* bd = bd_head;
 
-    while(bb->len > bb->offset && bb->data[bb->offset] != 'e'){
+    while (bb->len > bb->offset && bb->data[bb->offset] != 'e') {
 
         int res = bencode_parse_string(bb, &bd->key, err);
 
-        if (res == -1|| bb->offset >= bb->len){
+        if (res == -1 || bb->offset >= bb->len) {
             return -1;
         }
 
-        if(bb->data[bb->offset] == 'i'){
+        if (bb->data[bb->offset] == 'i') {
             int64_t val;
             int res = bencode_parse_int(bb, &val, err);
-            if(res == -1){
+            if (res == -1) {
                 return -1;
             }
             bd->type_val = BENCODE_INT;
             bd->val.i = val;
 
-            if(bb->len > bb->offset && bb->data[bb->offset] != 'e'){
+            if (bb->len > bb->offset && bb->data[bb->offset] != 'e') {
                 bd = dict_next(bd);
-                if(bd == NULL){
-                    log_msg(ll_error,"out of memory"); 
+                if (bd == NULL) {
+                    log_msg(ll_error, "out of memory");
                     err->any_err = 1;
                     err->ecode = ERR_OUT_OF_MEMORY;
                     return -1;
                 }
             }
             continue;
-        }
-        else if(bb->data[bb->offset] == 'l'){
-            byte_list* bll ;
-            int res = bencode_parse_list(bb, &bll, err); 
-            if(res == -1){
+        } else if (bb->data[bb->offset] == 'l') {
+            byte_list* bll;
+            int res = bencode_parse_list(bb, &bll, err);
+            if (res == -1) {
                 return -1;
             }
             bd->type_val = BENCODE_LIST;
             bd->val.l = *bll;
 
-            if(bb->len > bb->offset && bb->data[bb->offset] != 'e'){
+            if (bb->len > bb->offset && bb->data[bb->offset] != 'e') {
                 bd = dict_next(bd);
-                if(bd == NULL){
-                    log_msg(ll_error,"out of memory"); 
+                if (bd == NULL) {
+                    log_msg(ll_error, "out of memory");
                     err->any_err = 1;
                     err->ecode = ERR_OUT_OF_MEMORY;
                     return -1;
                 }
             }
             continue;
-        }
-        else if(bb->data[bb->offset] == 'd'){
+        } else if (bb->data[bb->offset] == 'd') {
             bd->val_start = bb->offset;
             byte_dict* bdd;
             int res = bencode_parse_dict(bb, &bdd, err);
-            if(res != 0){
+            if (res != 0) {
                 return -1;
             }
             bd->val_end = bb->offset - 1;
-            if(bdd == NULL){
-                log_msg(ll_error,"out of memory"); 
+            if (bdd == NULL) {
+                log_msg(ll_error, "out of memory");
                 err->any_err = 1;
                 err->ecode = ERR_OUT_OF_MEMORY;
                 return -1;
@@ -352,16 +340,15 @@ int bencode_parse_dict(byte_buffer* bb, byte_dict** out, error_t* err){
             bd->val.d = bdd;
 
             bd = dict_next(bd);
-            if (bd == NULL){
-                log_msg(ll_error,"out of memory"); 
+            if (bd == NULL) {
+                log_msg(ll_error, "out of memory");
                 err->any_err = 1;
                 err->ecode = ERR_OUT_OF_MEMORY;
                 return -1;
             }
             continue;
-        }
-        else if (is_digit(bb)) {
-            byte_slice *bs;
+        } else if (is_digit(bb)) {
+            byte_slice* bs;
             int res = bencode_parse_string(bb, &bs, err);
             if (res == -1) {
                 return -1;
@@ -370,27 +357,25 @@ int bencode_parse_dict(byte_buffer* bb, byte_dict** out, error_t* err){
             bd->val.s = *bs;
             free(bs);
 
-            if(bb->len > bb->offset && bb->data[bb->offset] != 'e'){
+            if (bb->len > bb->offset && bb->data[bb->offset] != 'e') {
                 bd = dict_next(bd);
-                if(bd == NULL){
-                    log_msg(ll_error,"out of memory"); 
+                if (bd == NULL) {
+                    log_msg(ll_error, "out of memory");
                     err->any_err = 1;
                     err->ecode = ERR_OUT_OF_MEMORY;
                     return -1;
-
                 }
             }
             continue;
-        }
-        else{
-            log_msg(ll_error,"Not a valid format"); 
+        } else {
+            log_msg(ll_error, "Not a valid format");
             err->any_err = 1;
             err->ecode = ERR_BENCODE_INVALID;
             return -1;
         }
     }
     if (bb->offset >= bb->len) {
-        log_msg(ll_error,"Offset error"); 
+        log_msg(ll_error, "Offset error");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
@@ -400,10 +385,9 @@ int bencode_parse_dict(byte_buffer* bb, byte_dict** out, error_t* err){
     return 0;
 }
 
-
-int find_dict_val(byte_dict* bd, const char* key, byte_dict** out, error_t* err){
-    if(bd == NULL){
-        log_msg(ll_error,"dict is NULL"); 
+int find_dict_val(byte_dict* bd, const char* key, byte_dict** out, error_t* err) {
+    if (bd == NULL) {
+        log_msg(ll_error, "dict is NULL");
         err->any_err = 1;
         err->ecode = ERR_BENCODE_INVALID;
         return -1;
@@ -411,8 +395,8 @@ int find_dict_val(byte_dict* bd, const char* key, byte_dict** out, error_t* err)
 
     size_t key_len = strlen(key);
 
-    while(bd != NULL){
-        if(((bd->key->length == key_len)) && (memcmp(bd->key->data, key, bd->key->length) == 0)){
+    while (bd != NULL) {
+        if (((bd->key->length == key_len)) && (memcmp(bd->key->data, key, bd->key->length) == 0)) {
             *out = bd;
             return 0;
         }
@@ -422,28 +406,26 @@ int find_dict_val(byte_dict* bd, const char* key, byte_dict** out, error_t* err)
     return -1;
 }
 
-
-int bencode_parse_metadata(const char* filepath, torrent_metadata** out, error_t* err){
-    byte_dict *pdict;
+int bencode_parse_metadata(const char* filepath, torrent_metadata** out, error_t* err) {
+    byte_dict* pdict;
 
     byte_buffer* bb = byte_buffer_read_file(filepath);
-    if(bb == NULL){
-        log_msg(ll_error,"Error in read file %s", filepath); 
+    if (bb == NULL) {
+        log_msg(ll_error, "Error in read file %s", filepath);
         err->any_err = 1;
         err->ecode = ERR_IO;
         return -1;
-
     }
 
     byte_dict* bd;
     int res = bencode_parse_dict(bb, &bd, err);
-    if(res == -1){
+    if (res == -1) {
         byte_buffer_destroy(bb);
         return -1;
     }
 
-    torrent_metadata* tm= calloc(1, sizeof(torrent_metadata));
-    if(!tm){
+    torrent_metadata* tm = calloc(1, sizeof(torrent_metadata));
+    if (!tm) {
         byte_buffer_destroy(bb);
         free(bd);
         log_msg(ll_error, "error init memory");
@@ -452,11 +434,10 @@ int bencode_parse_metadata(const char* filepath, torrent_metadata** out, error_t
         return -1;
     }
 
-    int result1  = find_dict_val(bd, "announce", &pdict, err);
-    if(result1 == 0 && pdict->type_val == BENCODE_STRING){
-            tm->announce.data = pdict->val.s.data;
-            tm->announce.length = pdict->val.s.length;
-
+    int result1 = find_dict_val(bd, "announce", &pdict, err);
+    if (result1 == 0 && pdict->type_val == BENCODE_STRING) {
+        tm->announce.data = pdict->val.s.data;
+        tm->announce.length = pdict->val.s.length;
     }
 
     int result2 = find_dict_val(bd, "info", &pdict, err);
@@ -467,37 +448,34 @@ int bencode_parse_metadata(const char* filepath, torrent_metadata** out, error_t
         // check if val_end is correct
         SHA1(&bb->data[pdict->val_start], pdict->val_end - pdict->val_start + 1, tm->info_hash);
 
-            int fdvn = find_dict_val(pinfo, "name", &pdict, err);
-            if(fdvn == 0 && pdict->type_val == BENCODE_STRING){
-                        tm->info.name.data = pdict->val.s.data;
-                        tm->info.name.length = pdict->val.s.length;
-
-            }
-            int fdvnp= find_dict_val(pinfo, "pieces", &pdict, err);
-                if (fdvnp == 0 && pdict->type_val == BENCODE_STRING) {
-                    tm->info.peices.data = pdict->val.s.data;
-                    tm->info.peices.length = pdict->val.s.length;
-            }
-            int fdvpl = find_dict_val(pinfo, "piece length", &pdict, err);
-                if (fdvpl == 0  && pdict->type_val == BENCODE_INT) {
-                    tm->info.piece_length = pdict->val.i;
-            }
-            int fdvl = find_dict_val(pinfo, "length", &pdict, err);
-                if (fdvl == 0 && pdict->type_val == BENCODE_INT) {
-                    tm->info.length = pdict->val.i;
-                }
+        int fdvn = find_dict_val(pinfo, "name", &pdict, err);
+        if (fdvn == 0 && pdict->type_val == BENCODE_STRING) {
+            tm->info.name.data = pdict->val.s.data;
+            tm->info.name.length = pdict->val.s.length;
+        }
+        int fdvnp = find_dict_val(pinfo, "pieces", &pdict, err);
+        if (fdvnp == 0 && pdict->type_val == BENCODE_STRING) {
+            tm->info.peices.data = pdict->val.s.data;
+            tm->info.peices.length = pdict->val.s.length;
+        }
+        int fdvpl = find_dict_val(pinfo, "piece length", &pdict, err);
+        if (fdvpl == 0 && pdict->type_val == BENCODE_INT) {
+            tm->info.piece_length = pdict->val.i;
+        }
+        int fdvl = find_dict_val(pinfo, "length", &pdict, err);
+        if (fdvl == 0 && pdict->type_val == BENCODE_INT) {
+            tm->info.length = pdict->val.i;
+        }
     }
     *out = tm;
     bencode_free_dict(bd);
     return 0;
 }
 
-
-
-void bencode_free_dict(byte_dict* bd){
-    while(bd->next_kv != NULL){
+void bencode_free_dict(byte_dict* bd) {
+    while (bd->next_kv != NULL) {
         free(bd->key);
-        if(bd->type_val == BENCODE_DICT){
+        if (bd->type_val == BENCODE_DICT) {
             bencode_free_dict(bd->val.d);
         }
         bd = bd->next_kv;
@@ -505,12 +483,12 @@ void bencode_free_dict(byte_dict* bd){
     free(bd);
 }
 
-void bencode_free_list(byte_list* bl){
-    while(bl->next_element != NULL){
-        if(bl->type == BENCODE_DICT){
+void bencode_free_list(byte_list* bl) {
+    while (bl->next_element != NULL) {
+        if (bl->type == BENCODE_DICT) {
             bencode_free_dict(bl->d);
         }
-        if(bl->type == BENCODE_LIST){
+        if (bl->type == BENCODE_LIST) {
             bencode_free_list(bl->l);
         }
         bl = bl->next_element;

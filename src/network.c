@@ -3,44 +3,125 @@
 #include "log.h"
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-io_state net_connect(const char* ip, const char* port, error_t* err) {
-    struct sockaddr_in bitty_addr;
-    socklen_t b_len = sizeof(bitty_addr);
-    int sockfd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-    if (sockfd < 0) {
-        err->any_err = 1;
-        err->ecode = ERR_SOCKET_CREATION;
-        return -1;
+io_state net_connect(const char* ip, const char* port, int no_ip, int* out_fd, error_t* err) {
+    struct sockaddr_in bitty_addr = {0};
+    struct addrinfo hints = {0};
+    struct addrinfo* res = NULL;
+    io_state connect_state = NET_IO_DATA;
+
+    int fd = -1;
+
+    *out_fd = -1;
+
+    if (no_ip) {
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+
+        int ret = getaddrinfo(ip, port, &hints, &res);
+
+        if (ret != 0) {
+            err->any_err = 1;
+            err->ecode = ERR_INVALID_IP_ADDRESS;
+            return NET_IO_ERROR;
+        }
+
+        for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+            fd = socket(p->ai_family, p->ai_socktype | SOCK_NONBLOCK, p->ai_protocol);
+
+            if (fd == -1)
+                continue;
+
+            int ret = connect(fd, p->ai_addr, p->ai_addrlen);
+            log_msg(ll_info, "connect result: %d, errno: %d\n", ret, errno);
+
+            if (ret == 0) {
+                connect_state = NET_IO_DATA;
+                break;
+            }
+
+            if (ret == -1 && errno == EINPROGRESS) {
+                connect_state = NET_IO_AGAIN;
+                break;
+            }
+
+            close(fd);
+            fd = -1;
+        }
+
+        freeaddrinfo(res);
+
+    } else {
+        bitty_addr.sin_family = AF_INET;
+
+        char* endptr;
+        long port_num = strtol(port, &endptr, 10);
+
+        if (*port == '\0' || *endptr != '\0' || port_num < 1 || port_num > 65535) {
+            err->any_err = 1;
+            err->ecode = ERR_INVALID_IP_ADDRESS;
+            return NET_IO_ERROR;
+        }
+
+        bitty_addr.sin_port = htons((uint16_t)port_num);
+
+        if (inet_pton(AF_INET, ip, &bitty_addr.sin_addr) != 1) {
+            err->any_err = 1;
+            err->ecode = ERR_INVALID_IP_ADDRESS;
+            return NET_IO_ERROR;
+        }
+
+        fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+
+        if (fd == -1) {
+            err->any_err = 1;
+            err->ecode = ERR_SOCKET_CREATION;
+            return NET_IO_ERROR;
+        }
+
+        int ret = connect(fd, (struct sockaddr*)&bitty_addr, sizeof(bitty_addr));
+
+        if (ret == 0) {
+            connect_state = NET_IO_DATA;
+        } else if (ret == -1 && errno == EINPROGRESS) {
+            connect_state = NET_IO_AGAIN;
+        } else {
+            close(fd);
+            err->any_err = 1;
+            err->ecode = ERR_CONNECTION_FAILED;
+            return NET_IO_ERROR;
+        }
     }
-    bitty_addr.sin_family = AF_INET;
-    bitty_addr.sin_port = htons(strtol(port, NULL, 10));
-    if (inet_pton(AF_INET, ip, &bitty_addr.sin_addr) != 1) {
-        close(sockfd);
-        err->any_err = 1;
-        err->ecode = ERR_INVALID_IP_ADDRESS;
-        return -1;
-    }
-    int connfd = connect(sockfd, (struct sockaddr*)&bitty_addr, b_len);
-    if (connfd == -1) {
-        close(sockfd);
+
+    if (fd == -1) {
         err->any_err = 1;
         err->ecode = ERR_CONNECTION_FAILED;
-        return -1;
+        return NET_IO_ERROR;
     }
-    return sockfd;
+
+    *out_fd = fd;
+
+    return connect_state;
 }
 
 io_state net_read(net_connection* nc) {
     ssize_t recived = 0;
     while (nc->read_buf.offset < nc->read_buf.len) {
+        log_msg(ll_info, "EPOLLIN received\n");
         recived =
             read(nc->conn_fd, (char*)nc->read_buf.data + nc->read_buf.offset, nc->read_buf.len - nc->read_buf.offset);
+
+        log_msg(ll_info, "read returned: %zd, errno: %d\n", recived, errno);
+
+        log_msg(ll_info, "this is the data: %.*s\n", (int)recived, (char*)nc->read_buf.data + nc->read_buf.offset);
 
         if (recived == 0)
             return NET_IO_CLOSED;
@@ -63,9 +144,11 @@ io_state net_read(net_connection* nc) {
 
 io_state net_write(net_connection* nc) {
     ssize_t writed = 0;
-    while ((size_t)writed >= nc->write_buf.len) {
-        writed = read(nc->conn_fd, (char*)nc->write_buf.data + nc->write_buf.offset,
-                      nc->write_buf.len - nc->write_buf.offset);
+    while (nc->write_buf.offset < nc->write_buf.len) {
+        writed = write(nc->conn_fd, (char*)nc->write_buf.data + nc->write_buf.offset,
+                       nc->write_buf.len - nc->write_buf.offset);
+        log_msg(ll_info, "send returned: %zd\n", writed);
+
         if (writed == 0)
             return NET_IO_CLOSED;
         if (writed == -1) {
@@ -81,7 +164,7 @@ io_state net_write(net_connection* nc) {
         }
         nc->write_buf.offset += writed;
     }
-    return NET_IO_DATA;
+    return NET_IO_COMPLETE;
 }
 
 net_event_loop* net_event_init(size_t max_events, error_t* err) {
@@ -113,31 +196,34 @@ net_event_loop* net_event_init(size_t max_events, error_t* err) {
     return l;
 }
 
-int net_event_add(net_event_loop* l, int fd, uint32_t flags, error_t* err) {
+int net_event_add(net_event_loop* l, net_connection* nc, uint32_t flags, error_t* err) {
     struct epoll_event ee = {0};
+    ee.data.ptr = nc;
 
     if (flags & Ep_Readable)
         ee.events |= EPOLLIN;
     if (flags & Ep_Writeable)
         ee.events |= EPOLLOUT;
 
-    if (epoll_ctl(l->epoll_fd, EPOLL_CTL_ADD, fd, &ee) == -1) {
+    if (epoll_ctl(l->epoll_fd, EPOLL_CTL_ADD, nc->conn_fd, &ee) == -1) {
         err->any_err = 1;
         err->ecode = ERR_EPOLL;
         return -1;
     }
+    log_msg(ll_info, "socket registered: fd=%d\n", nc->conn_fd);
     return 1;
 }
 
-int net_event_mod(net_event_loop* l, int fd, uint32_t flags, error_t* err) {
+int net_event_mod(net_event_loop* l, net_connection* nc, uint32_t flags, error_t* err) {
     struct epoll_event ee = {0};
+    ee.data.ptr = nc;
 
     if (flags & Ep_Readable)
-        ee.events = EPOLLIN;
+        ee.events |= EPOLLIN;
     if (flags & Ep_Writeable)
-        ee.events = EPOLLOUT;
+        ee.events |= EPOLLOUT;
 
-    if (epoll_ctl(l->epoll_fd, EPOLL_CTL_MOD, fd, &ee) == -1) {
+    if (epoll_ctl(l->epoll_fd, EPOLL_CTL_MOD, nc->conn_fd, &ee) == -1) {
         err->any_err = 1;
         err->ecode = ERR_EPOLL;
         return -1;
@@ -163,26 +249,75 @@ void eventloop_destroy(net_event_loop* el) {
     free(el);
 }
 
-int net_event_loop_process(net_event_loop* l) {
+int net_event_loop_process(net_event_loop* l, error_t* err) {
     int nvnts = 0;
-    nvnts = epoll_wait(l->epoll_fd, l->evs, l->events_cap, -1);
+    nvnts = epoll_wait(l->epoll_fd, l->evs, l->events_cap, 5000);
     if (nvnts == -1) {
         return -1;
     }
+    log_msg(ll_info, "epoll returned: %d, errno: %d\n", nvnts, errno);
+
     for (int i = 0; i < nvnts; i++) {
         struct epoll_event* ee = &l->evs[i];
         net_connection* n = ee->data.ptr;
         uint32_t flag = ee->events;
 
-        if ((flag & EPOLLERR) || (flag & EPOLLHUP)) {
-            log_msg(ll_error, "Error in event loop");
-            continue;
+        if ((flag & EPOLLOUT) || (flag & EPOLLERR) || (flag & EPOLLHUP)) {
+            int so_error = 0;
+            socklen_t len = sizeof(so_error);
+
+            getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len);
+
+            log_msg(ll_info, "events=%u, EPOLLIN=%d, EPOLLOUT=%d, EPOLLERR=%d, EPOLLHUP=%d, SO_ERROR=%d", flag,
+                    !!(flag & EPOLLIN), !!(flag & EPOLLOUT), !!(flag & EPOLLERR), !!(flag & EPOLLHUP), so_error);
         }
         if (flag & EPOLLIN) {
-            net_read(n);
+            if (n->on_read) {
+                int so_error = 0;
+                socklen_t len = sizeof(so_error);
+
+                if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) == -1) {
+                    perror("getsockopt");
+                } else {
+                    log_msg(ll_info, "fd=%d SO_ERROR=%d (%s)\n", n->conn_fd, so_error, strerror(so_error));
+                }
+                int result = n->on_read(n);
+                if(result == -1) {
+                    log_msg(ll_error, "error in on_read callback, deleting event");
+                    net_event_del(l, n->conn_fd, err);
+                    net_connection_destroy(n);
+                }
+            }
         }
         if (flag & EPOLLOUT) {
-            net_write(n);
+            if (n->connecting) {
+                int so_error = 0;
+                socklen_t len = sizeof(so_error);
+                if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) < 0 || so_error != 0) {
+                    log_msg(ll_error, "connect failed");
+                    net_event_del(l, n->conn_fd, err);
+                    net_connection_destroy(n);
+                    continue;
+                }
+                n->connecting = 0;
+            }
+
+            int so_error = 0;
+            socklen_t len = sizeof(so_error);
+
+            if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) == -1) {
+                perror("getsockopt");
+            } else {
+                log_msg(ll_info, "fd=%d SO_ERROR=%d (%s)\n", n->conn_fd, so_error, strerror(so_error));
+            }
+            io_state is = net_write(n);
+            if (is == NET_IO_ERROR) {
+                // TODO: cleanup connection
+            } else if (is == NET_IO_AGAIN) {
+                continue;
+            } else if (is == NET_IO_COMPLETE) {
+                net_event_mod(l, n, Ep_Readable, err);
+            }
         }
     }
     return 0;
@@ -193,10 +328,12 @@ net_connection* net_connection_init(int fd) {
     if (!nc)
         return NULL;
     if (buffer_init(&nc->read_buf, CONN_BUFF_LEN) == -1) {
+        free(nc);
         return NULL;
     }
     if (buffer_init(&nc->write_buf, CONN_BUFF_LEN) == -1) {
         byte_buffer_destroy(&nc->read_buf);
+        free(nc);
         return NULL;
     }
     nc->conn_fd = fd;
@@ -204,8 +341,6 @@ net_connection* net_connection_init(int fd) {
 }
 
 void net_connection_destroy(net_connection* nc) {
-    byte_buffer_destroy(&nc->read_buf);
-    byte_buffer_destroy(&nc->write_buf);
     close(nc->conn_fd);
     free(nc);
 }

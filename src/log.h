@@ -18,6 +18,8 @@ typedef enum {
     ERR_CONNECTION_FAILED,
     ERR_SOCKET_CREATION,
     ERR_EPOLL,
+    ERR_PEERID_GENERATION,
+    ERR_EVENTLOOP_FAILED,
 } error_code;
 
 /*

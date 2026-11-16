@@ -3,6 +3,7 @@
 
 // this struct owns pointe fields inside it
 #include "bencode.h"
+#include "network.h"
 #include "buffer.h"
 
 #define URL_LEN_MAX 4096
@@ -31,9 +32,10 @@ typedef struct {
 } tracker_info;
 
 // this function takes tm and peer id (raw bytes) and make Http Get request url to sent for nodes
-int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_info** out, error_t* err);
+int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_info** out, int custom_tracker, const char* tracker_url, error_t* err);
 int tracker_create_http_url(tracker_info* info, byte_buffer** out, error_t* err);
 
-int tracker_get_peers(byte_buffer* bb, tracker_info* ti, byte_buffer** out, error_t* err);
+int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_connection** out, error_t* err);
+int tracker_on_read(net_connection* nc);
 
 #endif

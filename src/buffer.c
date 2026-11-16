@@ -13,7 +13,7 @@ int buffer_init(byte_buffer* buffer_addr, size_t cap) {
     if (!buffer_addr)
         return -1;
 
-    buffer_addr->len = 0;
+    buffer_addr->len = cap;
     buffer_addr->cap = cap;
     buffer_addr->offset = 0;
     return 1;

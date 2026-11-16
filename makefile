@@ -15,6 +15,8 @@ SRC = \
 	src/main.c   \
 	src/byte.c   \
 	src/tracker.c\
+	src/network.c\
+	src/bitty.c\
 
 TEST_SRC = \
 	test/unit/Bencode-parser.c

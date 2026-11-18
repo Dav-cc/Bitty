@@ -1,6 +1,6 @@
 BasedOnStyle: LLVM
 IndentWidth: 4
-ColumnLimit: 120
+ColumnLimit: 200
 MaxEmptyLinesToKeep: 1
 BreakBeforeBraces: Attach
 PointerAlignment: Left

@@ -76,3 +76,17 @@ int bitty_run(net_event_loop* loop, const char* path, torrent_metadata** metadat
 //
 //     return 0;
 // }
+
+int bitty_parse_response(byte_buffer bb, error_t* err) {
+    byte_buffer* bout;
+    int tr_res = tracker_parse_tracker_response(bb, &bout, err);
+
+    /*
+     * peer_parse_trackers_list(byte_buffer**);
+     *
+     *
+     */
+
+    return tr_res;
+    // going for parsed in peers section
+}

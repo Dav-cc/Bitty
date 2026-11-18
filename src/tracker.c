@@ -243,8 +243,8 @@ int tracker_on_read(net_connection* nc) {
     return 0;
 }
 
-int tracker_parse_tracker_response(byte_buffer bb, error_t* err) {
-    int local_offset = 0;
+int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out, error_t* err) {
+    size_t local_offset = 0;
 
     // first of all we find first line of the response , then seprate the {{Http version(sp)Status
     // Code(sp)Reason(CRLF)}}
@@ -280,10 +280,45 @@ int tracker_parse_tracker_response(byte_buffer bb, error_t* err) {
     }
     local_offset += (3 + 1); // +1 is for space
 
-    char* reason = ((char*)bb.data + local_offset);
+    // start of headers
+    uint8_t* s_headers = e_resline + 2;
+    char *con_hdr, *con_hdr_ptr;
 
-    log_msg(ll_info, "Trackers Response : stauts code:--%ld-- Reason:--%.2s--", stat_code, reason);
-    
+    while (s_headers < bb.data + bb.len) {
+        uint8_t* e_hdr = memmem(s_headers, bb.len - (s_headers - bb.data), "\r\n", 2);
+        if (!e_hdr) {
+            log_msg(ll_error, "Invalid respone from tracker");
+            err->any_err = 1;
+            err->ecode = ERR_INVALID_TRACKER_RESPONSE;
+            return -1;
+        }
+        if (e_hdr == s_headers) {
+            // end of headers
+            break;
+        }
+        if (memcmp(s_headers, "Content-Length:", 15) == 0) {
+            con_hdr = (char*)s_headers;
+        }
+        s_headers = e_hdr + 2;
+    }
+
+    if (!con_hdr) {
+        log_msg(ll_error, "Tracker response has no headers in it");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_TRACKER_RESPONSE;
+        return -1;
+    }
+    con_hdr_ptr = con_hdr;
+    con_hdr_ptr += 15; // move pointer to after "Content-Length:"
+
+
+    size_t recived_con = strtol(con_hdr_ptr, NULL, 10);
+    if(recived_con == bb.len-(bb.data - s_headers)){
+        log_msg(ll_info, "Recived whole trackers response");
+    }
+
+    log_msg(ll_info, "Trackers Response : %ld", stat_code);
+
     uint8_t* s_body = memmem(bb.data + local_offset, bb.len - local_offset, "\r\n\r\n", 4);
     if (!s_body) {
         log_msg(ll_error, "Invalid respone from tracker");
@@ -293,6 +328,12 @@ int tracker_parse_tracker_response(byte_buffer bb, error_t* err) {
     }
     local_offset = (s_body - bb.data) + 4; // +4 for \r\n\r\n
 
-    log_msg(ll_info, "Tracker Response Body: %.*s", bb.len - local_offset, bb.data + local_offset);
+    byte_buffer* buf_out = byte_buffer_init(2048, 2048);
+    buf_out->data = s_body;
+    buf_out->len = recived_con;
+
+    log_msg(ll_info, "content-length:%ld", recived_con);
+
+    *out = buf_out;
     return 0;
 }

@@ -1,7 +1,7 @@
 #include "network.h"
 #include "buffer.h"
+#include "bitty.h"
 #include "log.h"
-#include "tracker.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -281,7 +281,8 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
                 }
                 // in here our request is recived and should parsed  after that we dont need this nc again
 
-                int parse_res = tracker_parse_tracker_response(n->read_buf, &n->err);
+                int parse_res = bitty_parse_response(n->read_buf, &n->err);
+                // int parse_res = tracker_parse_tracker_response(n->read_buf, &n->err);
                 if (parse_res == 0) {
                     log_msg(ll_info, "tracker response parsed");
                 }

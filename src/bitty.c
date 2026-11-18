@@ -7,8 +7,7 @@
 
 #define EVENT_MAX 2048
 
-int bitty_parse_file(const char* path, torrent_metadata** metadata, tracker_info** ti, byte_buffer** bout,
-                     int custom_tracker, const char* tracker_url, error_t* error) {
+int bitty_parse_file(const char* path, torrent_metadata** metadata, tracker_info** ti, byte_buffer** bout, int custom_tracker, const char* tracker_url, error_t* error) {
     uint8_t peer_id[PEERID_LEN];
     int tracker_res;
     int bencode_res = bencode_parse_metadata(path, metadata, error);
@@ -28,7 +27,7 @@ int bitty_parse_file(const char* path, torrent_metadata** metadata, tracker_info
 
     if (custom_tracker) {
         tracker_res = tracker_create_tracker_info(*metadata, peer_id, ti, 1, tracker_url, error);
-    }else{
+    } else {
         tracker_res = tracker_create_tracker_info(*metadata, peer_id, ti, 0, NULL, error);
     }
     if (tracker_res != 0) {
@@ -50,10 +49,9 @@ int bitty_parse_file(const char* path, torrent_metadata** metadata, tracker_info
 }
 
 // this function initiates the Bitty client and starts the main event loop
-int bitty_run(net_event_loop* loop, const char* path, torrent_metadata** metadata, tracker_info** ti,
-              byte_buffer** bout,int custom_tracker, const char* tracker_url, error_t* error) {
+int bitty_run(net_event_loop* loop, const char* path, torrent_metadata** metadata, tracker_info** ti, byte_buffer** bout, int custom_tracker, const char* tracker_url, error_t* error) {
     // Initialize the Bitty client
-    if (bitty_parse_file(path, metadata, ti, bout,custom_tracker, tracker_url, error) != 0) {
+    if (bitty_parse_file(path, metadata, ti, bout, custom_tracker, tracker_url, error) != 0) {
         log_msg(ll_error, "Failed to initialize Bitty client");
         return -1;
     }
@@ -69,3 +67,12 @@ int bitty_run(net_event_loop* loop, const char* path, torrent_metadata** metadat
 
     return 0;
 }
+
+// int bitty_tracker_get_peers(net_event_loop* loop, byte_buffer* buffer,tracker_info* ti, net_connection* nc, error_t* err){
+//
+//     int res1 = tracker_get_peers(loop, buffer, ti, &nc, err);
+//     if (res1 == -1)
+//         return -1;
+//
+//     return 0;
+// }

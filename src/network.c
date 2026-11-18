@@ -1,6 +1,7 @@
 #include "network.h"
 #include "buffer.h"
 #include "log.h"
+#include "tracker.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -112,16 +113,12 @@ io_state net_connect(const char* ip, const char* port, int no_ip, int* out_fd, e
     return connect_state;
 }
 
-io_state net_read(net_connection* nc) {
+io_state net_read(net_connection* nc, int* can_read) {
     ssize_t recived = 0;
-    while (nc->read_buf.offset < nc->read_buf.len) {
-        log_msg(ll_info, "EPOLLIN received\n");
-        recived =
-            read(nc->conn_fd, (char*)nc->read_buf.data + nc->read_buf.offset, nc->read_buf.len - nc->read_buf.offset);
+    while (nc->read_buf.offset < nc->read_buf.cap) {
+        recived = read(nc->conn_fd, (char*)nc->read_buf.data + nc->read_buf.offset, nc->read_buf.cap - nc->read_buf.offset);
 
-        log_msg(ll_info, "read returned: %zd, errno: %d\n", recived, errno);
-
-        log_msg(ll_info, "this is the data: %.*s\n", (int)recived, (char*)nc->read_buf.data + nc->read_buf.offset);
+        // tracker_parse_tracker_response(&nc->read_buf, &nc->err);
 
         if (recived == 0)
             return NET_IO_CLOSED;
@@ -138,15 +135,17 @@ io_state net_read(net_connection* nc) {
             }
         }
         nc->read_buf.offset += recived;
+        nc->read_buf.len = nc->read_buf.offset;
     }
+    if(recived >0)
+        *can_read = 1;
     return NET_IO_DATA;
 }
 
 io_state net_write(net_connection* nc) {
     ssize_t writed = 0;
     while (nc->write_buf.offset < nc->write_buf.len) {
-        writed = write(nc->conn_fd, (char*)nc->write_buf.data + nc->write_buf.offset,
-                       nc->write_buf.len - nc->write_buf.offset);
+        writed = write(nc->conn_fd, (char*)nc->write_buf.data + nc->write_buf.offset, nc->write_buf.len - nc->write_buf.offset);
         log_msg(ll_info, "send returned: %zd\n", writed);
 
         if (writed == 0)
@@ -183,6 +182,8 @@ net_event_loop* net_event_init(size_t max_events, error_t* err) {
     }
     l->events_cap = max_events;
 
+    l->is_running = 1;
+
     l->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
     if (l->epoll_fd == -1) {
         free(l->evs);
@@ -192,7 +193,6 @@ net_event_loop* net_event_init(size_t max_events, error_t* err) {
         return NULL;
     }
 
-    log_msg(ll_info, "Event Loop Created");
     return l;
 }
 
@@ -255,38 +255,39 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
     if (nvnts == -1) {
         return -1;
     }
-    log_msg(ll_info, "epoll returned: %d, errno: %d\n", nvnts, errno);
 
     for (int i = 0; i < nvnts; i++) {
         struct epoll_event* ee = &l->evs[i];
         net_connection* n = ee->data.ptr;
         uint32_t flag = ee->events;
 
-        if ((flag & EPOLLOUT) || (flag & EPOLLERR) || (flag & EPOLLHUP)) {
-            int so_error = 0;
-            socklen_t len = sizeof(so_error);
-
-            getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len);
-
-            log_msg(ll_info, "events=%u, EPOLLIN=%d, EPOLLOUT=%d, EPOLLERR=%d, EPOLLHUP=%d, SO_ERROR=%d", flag,
-                    !!(flag & EPOLLIN), !!(flag & EPOLLOUT), !!(flag & EPOLLERR), !!(flag & EPOLLHUP), so_error);
-        }
+        // if ((flag & EPOLLOUT) || (flag & EPOLLERR) || (flag & EPOLLHUP)) {
+        //     int so_error = 0;
+        //     socklen_t len = sizeof(so_error);
+        //
+        //     getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len);
+        //
+        //     log_msg(ll_info, "events=%u, EPOLLIN=%d, EPOLLOUT=%d, EPOLLERR=%d, EPOLLHUP=%d, SO_ERROR=%d", flag,
+        //             !!(flag & EPOLLIN), !!(flag & EPOLLOUT), !!(flag & EPOLLERR), !!(flag & EPOLLHUP), so_error);
+        // }
         if (flag & EPOLLIN) {
             if (n->on_read) {
-                int so_error = 0;
-                socklen_t len = sizeof(so_error);
-
-                if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) == -1) {
-                    perror("getsockopt");
-                } else {
-                    log_msg(ll_info, "fd=%d SO_ERROR=%d (%s)\n", n->conn_fd, so_error, strerror(so_error));
-                }
                 int result = n->on_read(n);
-                if(result == -1) {
+                if (result == -1) {
                     log_msg(ll_error, "error in on_read callback, deleting event");
                     net_event_del(l, n->conn_fd, err);
                     net_connection_destroy(n);
+                    continue;
                 }
+                // in here our request is recived and should parsed  after that we dont need this nc again
+
+                int parse_res = tracker_parse_tracker_response(n->read_buf, &n->err);
+                if (parse_res == 0) {
+                    log_msg(ll_info, "tracker response parsed");
+                }
+                net_event_del(l, n->conn_fd, err);
+                net_connection_destroy(n);
+                continue;
             }
         }
         if (flag & EPOLLOUT) {
@@ -302,17 +303,11 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
                 n->connecting = 0;
             }
 
-            int so_error = 0;
-            socklen_t len = sizeof(so_error);
-
-            if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) == -1) {
-                perror("getsockopt");
-            } else {
-                log_msg(ll_info, "fd=%d SO_ERROR=%d (%s)\n", n->conn_fd, so_error, strerror(so_error));
-            }
             io_state is = net_write(n);
             if (is == NET_IO_ERROR) {
-                // TODO: cleanup connection
+                net_event_del(l, n->conn_fd, err);
+                net_connection_destroy(n);
+                continue;
             } else if (is == NET_IO_AGAIN) {
                 continue;
             } else if (is == NET_IO_COMPLETE) {

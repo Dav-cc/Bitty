@@ -66,7 +66,7 @@ tracker_path* parse_tracker_url(const uint8_t* url, size_t url_len, error_t* err
     return tp;
 }
 
-int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_info** out,int custome_url, const char* tracker_utl, error_t* err) {
+int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_info** out, int custome_url, const char* tracker_utl, error_t* err) {
     tracker_info* ti = malloc(sizeof(tracker_info));
     if (!ti) {
         err->any_err = 1;
@@ -75,7 +75,7 @@ int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_
         return -1;
     }
 
-    if(custome_url) {
+    if (custome_url) {
         ti->track_path = parse_tracker_url((const uint8_t*)tracker_utl, strlen(tracker_utl), err);
     } else {
         ti->track_path = parse_tracker_url(tm->announce.data, tm->announce.length, err);
@@ -149,9 +149,6 @@ int tracker_create_http_url(tracker_info* info, byte_buffer** out, error_t* err)
     byte_buffer_append(buf, "&compact=1", 10);
     byte_buffer_append(buf, "&event=started", 14);
 
-    log_msg(ll_info, "url created");
-    log_msg(ll_info, "%.*s", buf->offset, buf->data);
-
     *out = buf;
     return 0;
 }
@@ -179,7 +176,6 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
         log_msg(ll_error, "error in connecting to tracker");
         return -1;
     }
-    log_msg(ll_info, "net_connect state: %d", istate);
 
     net_connection* nc = net_connection_init(fd);
     if (!nc) {
@@ -208,8 +204,6 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
     byte_buffer_append(&nc->write_buf, "User-Agent: Bitty/0.0.1", 23);
     byte_buffer_append(&nc->write_buf, "\r\n\r\n", 4);
 
-    log_msg(ll_info, "--%.*s--", nc->write_buf.offset, nc->write_buf.data);
-
     // nc->write_buf.offset = 0;
     nc->write_buf.len = nc->write_buf.offset;
     nc->write_buf.offset = 0;
@@ -224,15 +218,81 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
 
 int tracker_on_read(net_connection* nc) {
     // this function get list of peers from tracker and should parse them but for now we simply return 0;
-    io_state is = net_read(nc);
-    if (is == NET_IO_ERROR || is == NET_IO_CLOSED) {
+    int can_read = 0;
+    io_state is = net_read(nc, &can_read);
+    if (is == NET_IO_ERROR) {
         // connection died
         return -1;
     }
+    if (is == NET_IO_CLOSED) {
+        // connection closed by peer
+        if (can_read) {
+            return 0;
+        } else {
+            return -1;
+        }
+    }
     if (is == NET_IO_AGAIN) {
-        return 0; // wait for more data
+        // log_msg(ll_info, "%.*s", nc->read_buf.offset, nc->read_buf.data);
+        if (nc->read_buf.offset > 0) {
+            return 1;
+        }
     }
 
-    log_msg(ll_info, "%.*s", nc->read_buf.offset, nc->read_buf.data);
+    // log_msg(ll_info, "%.*s", nc->read_buf.offset, nc->read_buf.data);
+    return 0;
+}
+
+int tracker_parse_tracker_response(byte_buffer bb, error_t* err) {
+    int local_offset = 0;
+
+    // first of all we find first line of the response , then seprate the {{Http version(sp)Status
+    // Code(sp)Reason(CRLF)}}
+    uint8_t* e_resline = memmem(bb.data + local_offset, bb.len - local_offset, "\r\n", 2);
+    if (!e_resline) {
+        log_msg(ll_error, "Invalid respone from tracker");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_TRACKER_RESPONSE;
+        return -1;
+    }
+
+    if (memcmp(bb.data + local_offset, "HTTP/1.1", 8) != 0) {
+        log_msg(ll_error, "Invalid Http version");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_TRACKER_RESPONSE;
+        return -1;
+    }
+    local_offset += (8 + 1); // +1 for space that e_resline points to
+
+    char* sp2;
+    long stat_code = strtol((const char*)bb.data + local_offset, &sp2, 10);
+    if (sp2 == (char*)bb.data + local_offset) {
+        log_msg(ll_error, "Invalid Http Status code");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_TRACKER_RESPONSE;
+        return -1;
+    }
+    if (stat_code != 200) {
+        log_msg(ll_error, "Tracekr Not OK");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_TRACKER_RESPONSE;
+        return -1;
+    }
+    local_offset += (3 + 1); // +1 is for space
+
+    char* reason = ((char*)bb.data + local_offset);
+
+    log_msg(ll_info, "Trackers Response : stauts code:--%ld-- Reason:--%.2s--", stat_code, reason);
+    
+    uint8_t* s_body = memmem(bb.data + local_offset, bb.len - local_offset, "\r\n\r\n", 4);
+    if (!s_body) {
+        log_msg(ll_error, "Invalid respone from tracker");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_TRACKER_RESPONSE;
+        return -1;
+    }
+    local_offset = (s_body - bb.data) + 4; // +4 for \r\n\r\n
+
+    log_msg(ll_info, "Tracker Response Body: %.*s", bb.len - local_offset, bb.data + local_offset);
     return 0;
 }

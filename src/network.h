@@ -16,6 +16,7 @@ typedef enum { NET_IO_DATA, NET_IO_AGAIN, NET_IO_CLOSED, NET_IO_COMPLETE, NET_IO
 
 typedef struct {
     int epoll_fd;
+    int is_running;
     struct epoll_event* evs;
     size_t events_cap;
 } net_event_loop;
@@ -34,7 +35,7 @@ struct net_connection_t {
 };
 
 io_state net_connect(const char* ip, const char* port, int no_ip, int* out_fd, error_t* err);
-io_state net_read(net_connection* nc);
+io_state net_read(net_connection* nc, int* can_read);
 io_state net_write(net_connection* nc);
 
 net_event_loop* net_event_init(size_t max_events, error_t* err);

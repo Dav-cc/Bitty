@@ -27,6 +27,7 @@ struct net_connection_t {
     byte_buffer write_buf;
 
     on_read_callback on_read;
+    on_read_callback on_write;
 
     int connecting;
 

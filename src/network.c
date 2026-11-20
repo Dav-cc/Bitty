@@ -1,6 +1,6 @@
 #include "network.h"
-#include "buffer.h"
 #include "bitty.h"
+#include "buffer.h"
 #include "log.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -137,7 +137,7 @@ io_state net_read(net_connection* nc, int* can_read) {
         nc->read_buf.offset += recived;
         nc->read_buf.len = nc->read_buf.offset;
     }
-    if(recived >0)
+    if (recived > 0)
         *can_read = 1;
     return NET_IO_DATA;
 }
@@ -261,15 +261,6 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
         net_connection* n = ee->data.ptr;
         uint32_t flag = ee->events;
 
-        // if ((flag & EPOLLOUT) || (flag & EPOLLERR) || (flag & EPOLLHUP)) {
-        //     int so_error = 0;
-        //     socklen_t len = sizeof(so_error);
-        //
-        //     getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len);
-        //
-        //     log_msg(ll_info, "events=%u, EPOLLIN=%d, EPOLLOUT=%d, EPOLLERR=%d, EPOLLHUP=%d, SO_ERROR=%d", flag,
-        //             !!(flag & EPOLLIN), !!(flag & EPOLLOUT), !!(flag & EPOLLERR), !!(flag & EPOLLHUP), so_error);
-        // }
         if (flag & EPOLLIN) {
             if (n->on_read) {
                 int result = n->on_read(n);
@@ -280,15 +271,16 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
                     continue;
                 }
                 // in here our request is recived and should parsed  after that we dont need this nc again
+                byte_dict* d_out;
 
-                int parse_res = bitty_parse_response(n->read_buf, &n->err);
+                int parse_res = bitty_parse_response(n->read_buf, &d_out, &n->err);
                 // int parse_res = tracker_parse_tracker_response(n->read_buf, &n->err);
-                if (parse_res == 0) {
-                    log_msg(ll_info, "tracker response parsed");
+                if (parse_res == -1) {
+                    net_event_del(l, n->conn_fd, err);
+                    net_connection_destroy(n);
+                    continue;
                 }
-                net_event_del(l, n->conn_fd, err);
-                net_connection_destroy(n);
-                continue;
+                // TODO : PEER MAKE PEERS IN HERE THEN RETURN
             }
         }
         if (flag & EPOLLOUT) {
@@ -304,15 +296,16 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
                 n->connecting = 0;
             }
 
-            io_state is = net_write(n);
-            if (is == NET_IO_ERROR) {
-                net_event_del(l, n->conn_fd, err);
-                net_connection_destroy(n);
-                continue;
-            } else if (is == NET_IO_AGAIN) {
-                continue;
-            } else if (is == NET_IO_COMPLETE) {
-                net_event_mod(l, n, Ep_Readable, err);
+            if (n->on_write) {
+                int w_state = n->on_write(n);
+                if (w_state == 0) {
+                    net_event_mod(l, n, Ep_Readable, err);
+                } else if (w_state == 1) {
+                    continue;
+                } else {
+                    net_event_del(l, n->conn_fd, err);
+                    net_connection_destroy(n);
+                }
             }
         }
     }

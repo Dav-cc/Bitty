@@ -1,4 +1,5 @@
 #include "bencode.h"
+#include "peer.h"
 #include "buffer.h"
 #include "byte.h"
 #include "log.h"
@@ -77,16 +78,22 @@ int bitty_run(net_event_loop* loop, const char* path, torrent_metadata** metadat
 //     return 0;
 // }
 
-int bitty_parse_response(byte_buffer bb, error_t* err) {
+int bitty_parse_response(byte_buffer bb,byte_dict** out, error_t* err) {
     byte_buffer* bout;
+    byte_dict* d = calloc(1, sizeof(byte_dict));
+
     int tr_res = tracker_parse_tracker_response(bb, &bout, err);
+    if(tr_res == -1){
+        return -1;
+    }
+    log_msg(ll_info, "%.*s", bout->len, bout->data);
 
-    /*
-     * peer_parse_trackers_list(byte_buffer**);
-     *
-     *
-     */
+    int ben_parse = bencode_parse_dict(bout, &d, err);
+    if(ben_parse == -1){
+        return -1;
+    }
+    *out = d;
 
-    return tr_res;
+    return ben_parse;
     // going for parsed in peers section
 }

@@ -186,6 +186,7 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
     nc->connecting = (istate == NET_IO_AGAIN);
     nc->protocol_ctx = ti;
     nc->on_read = tracker_on_read;
+    nc->on_write = tracker_on_write;
 
     log_msg(ll_info, "connecting: %d, fd: %d", nc->connecting, nc->conn_fd);
 
@@ -311,9 +312,8 @@ int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out, error_t* e
     con_hdr_ptr = con_hdr;
     con_hdr_ptr += 15; // move pointer to after "Content-Length:"
 
-
     size_t recived_con = strtol(con_hdr_ptr, NULL, 10);
-    if(recived_con == bb.len-(bb.data - s_headers)){
+    if (recived_con == bb.len - (bb.data - s_headers)) {
         log_msg(ll_info, "Recived whole trackers response");
     }
 
@@ -329,11 +329,23 @@ int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out, error_t* e
     local_offset = (s_body - bb.data) + 4; // +4 for \r\n\r\n
 
     byte_buffer* buf_out = byte_buffer_init(2048, 2048);
-    buf_out->data = s_body;
+    buf_out->data = s_body + 4;
     buf_out->len = recived_con;
 
     log_msg(ll_info, "content-length:%ld", recived_con);
 
     *out = buf_out;
     return 0;
+}
+
+int tracker_on_write(net_connection* nc){
+    io_state is = net_write(nc);
+    if (is == NET_IO_ERROR) {
+        return -1;
+    } else if (is == NET_IO_AGAIN) {
+        return 1;
+    } else if (is == NET_IO_COMPLETE) {
+        return 0;
+    }
+    return -1;
 }

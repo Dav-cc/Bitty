@@ -2,6 +2,7 @@
 #include "bitty.h"
 #include "buffer.h"
 #include "log.h"
+#include "peer.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -265,7 +266,7 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
             if (n->on_read) {
                 int result = n->on_read(n);
                 if (result == -1) {
-                    log_msg(ll_error, "error in on_read callback, deleting event");
+                    log_msg(ll_error, "error in on_read callback, deleting event, errno =%s", strerror(errno));
                     net_event_del(l, n->conn_fd, err);
                     net_connection_destroy(n);
                     continue;
@@ -281,6 +282,11 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
                     continue;
                 }
                 // TODO : PEER MAKE PEERS IN HERE THEN RETURN
+                peer_info* pi;
+                int p_res = peers_make_peers(&d_out, &pi, err);
+                if(p_res == -1){
+                    log_msg(ll_info, "errror in parsing");
+                }
             }
         }
         if (flag & EPOLLOUT) {

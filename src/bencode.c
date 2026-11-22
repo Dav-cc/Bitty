@@ -133,6 +133,11 @@ int bencode_parse_string(byte_buffer* bb, byte_slice** out, error_t* err) {
         err->ecode = ERR_OUT_OF_MEMORY;
         return -1;
     }
+    if (slen < 0 || (uint64_t)slen > bb->len - bb->offset) {
+        err->any_err = 1;
+        err->ecode = ERR_BENCODE_INVALID;
+        return -1;
+    }
     bs->length = slen;
     bs->data = &bb->data[bb->offset];
     bb->offset += bs->length;

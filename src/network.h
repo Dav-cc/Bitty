@@ -9,17 +9,19 @@
 #define Ep_Writeable (1 << 1)
 #define CONN_BUFF_LEN 4096
 
+typedef struct net_event_loop net_event_loop;
 typedef struct net_connection_t net_connection;
-typedef int (*on_read_callback)(net_connection* nc);
+
+typedef int (*on_read_callback)(net_event_loop* loop, net_connection* nc, error_t* err);
 
 typedef enum { NET_IO_DATA, NET_IO_AGAIN, NET_IO_CLOSED, NET_IO_COMPLETE, NET_IO_ERROR } io_state;
 
-typedef struct {
+struct net_event_loop {
     int epoll_fd;
     int is_running;
     struct epoll_event* evs;
     size_t events_cap;
-} net_event_loop;
+}; 
 
 struct net_connection_t {
     int conn_fd;
@@ -32,9 +34,10 @@ struct net_connection_t {
     int connecting;
 
     error_t err;
-    void* protocol_ctx; // this is for keeping diffrent connection types like connecting to Peers or Trackers
+    void* peer;
 };
 
+int peer_connect(uint32_t ip, uint16_t port, int* out_fd, error_t* err);
 io_state net_connect(const char* ip, const char* port, int no_ip, int* out_fd, error_t* err);
 io_state net_read(net_connection* nc, int* can_read);
 io_state net_write(net_connection* nc);

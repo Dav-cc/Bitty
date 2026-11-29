@@ -1,5 +1,4 @@
 #include "network.h"
-#include "bitty.h"
 #include "buffer.h"
 #include "log.h"
 #include "peer.h"
@@ -12,6 +11,48 @@
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+int peer_connect(uint32_t ip, uint16_t port, int* out_fd, error_t* err) {
+    struct sockaddr_in bitty_addr = {0};
+    io_state connect_state = NET_IO_DATA;
+    int fd = -1;
+
+    bitty_addr.sin_family = AF_INET;
+
+    bitty_addr.sin_addr.s_addr = ip;
+    bitty_addr.sin_port = htons(port);
+
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+
+    if (fd == -1) {
+        err->any_err = 1;
+        err->ecode = ERR_SOCKET_CREATION;
+        return -1;
+    }
+
+    int ret = connect(fd, (struct sockaddr*)&bitty_addr, sizeof(bitty_addr));
+
+    if (ret == 0) {
+        connect_state = NET_IO_DATA;
+    } else if (ret == -1 && errno == EINPROGRESS) {
+        connect_state = NET_IO_AGAIN;
+    } else {
+        close(fd);
+        err->any_err = 1;
+        err->ecode = ERR_CONNECTION_FAILED;
+        return NET_IO_ERROR;
+    }
+
+    if (fd == -1) {
+        err->any_err = 1;
+        err->ecode = ERR_CONNECTION_FAILED;
+        return NET_IO_ERROR;
+    }
+
+    *out_fd = fd;
+
+    return connect_state;
+}
 
 io_state net_connect(const char* ip, const char* port, int no_ip, int* out_fd, error_t* err) {
     struct sockaddr_in bitty_addr = {0};
@@ -211,7 +252,7 @@ int net_event_add(net_event_loop* l, net_connection* nc, uint32_t flags, error_t
         err->ecode = ERR_EPOLL;
         return -1;
     }
-    log_msg(ll_info, "socket registered: fd=%d\n", nc->conn_fd);
+    log_msg(ll_info, "socket registered: fd=%d", nc->conn_fd);
     return 1;
 }
 
@@ -264,46 +305,32 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
 
         if (flag & EPOLLIN) {
             if (n->on_read) {
-                int result = n->on_read(n);
-                if (result == -1) {
-                    log_msg(ll_error, "error in on_read callback, deleting event, errno =%s", strerror(errno));
+                int result = n->on_read(l, n, err);
+                if (result == -1 || result == 0) {
+                    log_msg(ll_error, "socket closed or there is no data to sent", strerror(errno));
                     net_event_del(l, n->conn_fd, err);
                     net_connection_destroy(n);
                     continue;
-                }
-                // in here our request is recived and should parsed  after that we dont need this nc again
-                byte_dict* d_out;
-
-                int parse_res = bitty_parse_response(n->read_buf, &d_out, &n->err);
-                // int parse_res = tracker_parse_tracker_response(n->read_buf, &n->err);
-                if (parse_res == -1) {
-                    net_event_del(l, n->conn_fd, err);
-                    net_connection_destroy(n);
-                    continue;
-                }
-                // TODO : PEER MAKE PEERS IN HERE THEN RETURN
-                peer_info* pi;
-                int p_res = peers_make_peers(&d_out, &pi, err);
-                if(p_res == -1){
-                    log_msg(ll_info, "errror in parsing");
                 }
             }
         }
         if (flag & EPOLLOUT) {
-            if (n->connecting) {
+            if (n->peer && ((peer_state*)n->peer)->ps == PEER_CONNECTING) {
                 int so_error = 0;
                 socklen_t len = sizeof(so_error);
                 if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) < 0 || so_error != 0) {
                     log_msg(ll_error, "connect failed");
+                    // TODO : free peer object;
                     net_event_del(l, n->conn_fd, err);
                     net_connection_destroy(n);
                     continue;
                 }
                 n->connecting = 0;
+                ((peer_state*)n->peer)->ps = PEER_CONNECTED;
             }
 
             if (n->on_write) {
-                int w_state = n->on_write(n);
+                int w_state = n->on_write(l, n, err);
                 if (w_state == 0) {
                     net_event_mod(l, n, Ep_Readable, err);
                 } else if (w_state == 1) {

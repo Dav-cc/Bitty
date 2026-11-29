@@ -4,6 +4,7 @@
 // this struct owns pointe fields inside it
 #include "bencode.h"
 #include "buffer.h"
+#include "log.h"
 #include "network.h"
 
 #define URL_LEN_MAX 4096
@@ -36,8 +37,8 @@ int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_
 int tracker_create_http_url(tracker_info* info, byte_buffer** out, error_t* err);
 
 int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_connection** out, error_t* err);
-int tracker_on_read(net_connection* nc);
-int tracker_on_write(net_connection* nc);
+int tracker_on_read(net_event_loop* l, net_connection* nc, error_t* err);
+int tracker_on_write(net_event_loop* l, net_connection* nc, error_t* err);
 
-int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out,error_t* err);
+int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out, error_t* err);
 #endif

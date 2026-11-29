@@ -1,9 +1,11 @@
 #include "tracker.h"
 #include "bencode.h"
+#include "bitty.h"
 #include "buffer.h"
 #include "byte.h"
 #include "log.h"
 #include "network.h"
+#include "peer.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -184,7 +186,6 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
     }
 
     nc->connecting = (istate == NET_IO_AGAIN);
-    nc->protocol_ctx = ti;
     nc->on_read = tracker_on_read;
     nc->on_write = tracker_on_write;
 
@@ -217,30 +218,36 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
     return 0;
 }
 
-int tracker_on_read(net_connection* nc) {
+int tracker_on_read(net_event_loop* l, net_connection* n, error_t* err) {
     // this function get list of peers from tracker and should parse them but for now we simply return 0;
     int can_read = 0;
-    io_state is = net_read(nc, &can_read);
+    io_state is = net_read(n, &can_read);
     if (is == NET_IO_ERROR) {
         // connection died
         return -1;
     }
-    if (is == NET_IO_CLOSED) {
-        // connection closed by peer
-        if (can_read) {
-            return 0;
-        } else {
-            return -1;
-        }
-    }
     if (is == NET_IO_AGAIN) {
-        // log_msg(ll_info, "%.*s", nc->read_buf.offset, nc->read_buf.data);
-        if (nc->read_buf.offset > 0) {
+        if (n->read_buf.offset > 0) {
             return 1;
         }
     }
 
-    // log_msg(ll_info, "%.*s", nc->read_buf.offset, nc->read_buf.data);
+    // in here our request is recived and should parsed  after that we dont need this nc again
+    byte_dict* d_out;
+
+    int parse_res = bitty_parse_response(n->read_buf, &d_out, &n->err);
+    // int parse_res = tracker_parse_tracker_response(n->read_buf, &n->err);
+    if (parse_res == -1) {
+        log_msg(ll_info, "-1");
+        return -1;
+    }
+    peer_info* pi;
+    int p_res = peers_make_peers(l, &d_out, &pi, err);
+    if (p_res == -1) {
+        log_msg(ll_info, "-1");
+        return -1;
+    }
+
     return 0;
 }
 
@@ -338,7 +345,7 @@ int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out, error_t* e
     return 0;
 }
 
-int tracker_on_write(net_connection* nc){
+int tracker_on_write(net_event_loop* l, net_connection* nc, error_t* err) {
     io_state is = net_write(nc);
     if (is == NET_IO_ERROR) {
         return -1;
@@ -347,5 +354,7 @@ int tracker_on_write(net_connection* nc){
     } else if (is == NET_IO_COMPLETE) {
         return 0;
     }
+    (void)l;
+    (void)err;
     return -1;
 }

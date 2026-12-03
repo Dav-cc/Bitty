@@ -2,9 +2,13 @@
 #include "bencode.h"
 #include "log.h"
 #include "network.h"
+#include <assert.h>
+#include <arpa/inet.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 int peer_on_read(net_event_loop* l, net_connection* n, error_t* err) {
     peer_state* pi = n->peer;
@@ -16,13 +20,15 @@ int peer_on_read(net_event_loop* l, net_connection* n, error_t* err) {
                 return -1;
             } else if (ps_res == 1) {
                 log_msg(ll_info, "parser need more");
-                return 1;
+                // return 1;
+                return 0;
             }
             pi->ps = PEER_ACTIVE;
             return 0;
         }
         case PEER_ACTIVE: {
             // TODO : HANDLE PEER WIRE PROTOCOL
+            return 0;
         }
             // shouldnt occure
         case PEER_CONNECTED:
@@ -46,14 +52,16 @@ int peer_on_write(net_event_loop* l, net_connection* n, error_t* err) {
                 return 1;
             }
             pi->ps = PEER_HANDSHAKING;
-            net_event_mod(l, n, Ep_Readable, err);
             return 0;
         }
         case PEER_ACTIVE: {
+            return 0;
         }
 
         case PEER_CONNECTING:
         case PEER_HANDSHAKING:
+
+            return 0;
         case PEER_ERROR:
         case PEER_DISCONNECTED:
             return -1;
@@ -61,18 +69,21 @@ int peer_on_write(net_event_loop* l, net_connection* n, error_t* err) {
     return 0;
 }
 
-int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, error_t* err) {
+int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, torrent_metadata* tm, uint8_t* our_pid, error_t* err) {
     // extract peers list from dict
     byte_dict* dict_peers;
+    int connecting = 0;
 
     int d_res = find_dict_val(*dict, "peers", &dict_peers, err);
     if (d_res != 0) {
         err->any_err = 1;
         err->ecode = ERR_INVALID_IP_ADDRESS;
+        return -1;
     }
     if (dict_peers->val.s.length % 6) {
         err->any_err = 1;
         err->ecode = ERR_INVALID_IP_ADDRESS;
+        return -1;
     }
     size_t peers_count = dict_peers->val.s.length / 6;
     log_msg(ll_info, "tracker returned %d peers", peers_count);
@@ -82,6 +93,10 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, error
 
     uint8_t* j = (uint8_t*)dict_peers->val.s.data;
 
+    uint32_t piece_count = 0;
+    if (tm && tm->info.piece_length > 0) {
+        piece_count = (uint32_t)((tm->info.length + tm->info.piece_length - 1) / tm->info.piece_length);
+    }
     for (size_t k = 0; k < peers_count; k++) {
         peer_state* node = calloc(1, sizeof(peer_state));
         if (!node) {
@@ -95,16 +110,57 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, error
         uint16_t port = ((uint16_t)j[4] << 8) | j[5];
         node->pi.p_addr.sin_port = htons(port);
 
+        node->wire = calloc(1, sizeof(peer_wire_info));
+        if (!node->wire) {
+            free(node);
+            goto cleanup;
+        }
+
+        if (tm) {
+            memcpy(node->wire->info_hash, tm->info_hash, INFO_HASH_LEN);
+            node->wire->piece_length = (uint32_t)tm->info.piece_length;
+            node->wire->total_length = tm->info.length;
+            node->wire->piece_count = piece_count;
+
+            if (piece_count > 0) {
+                node->wire->piece_hashes = calloc(piece_count, PIECE_HASH_LEN);
+                if (node->wire->piece_hashes && tm->info.peices.length >= piece_count * PIECE_HASH_LEN) {
+                    memcpy(node->wire->piece_hashes, tm->info.peices.data, piece_count * PIECE_HASH_LEN);
+                }
+            }
+        }
+        if (our_pid) {
+            memcpy(node->wire->peer_id, our_pid, PEER_ID_LEN);
+        }
+        node->wire->remote_peer_id_set = 0;
+        node->wire->handshake_sent = 0;
+        node->wire->handshake_recived = 0;
+        node->wire->peer_chocked = 1; /* start chocked by default */
+        node->wire->w_intrested = 0;
+        node->wire->they_intrested = 0;
+        node->wire->am_chocking = 1;
+        node->wire->pieces_downloaded = 0;
+
+        char ip[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &node->pi.p_addr.sin_addr, ip, sizeof ip);
+        log_msg(ll_info, "peer %zu: %s:%u", k, ip, ntohs(node->pi.p_addr.sin_port));
+
         int conn_res = peer_connect(node->pi.p_addr.sin_addr.s_addr, node->pi.p_addr.sin_port, &node->peer_fd, err);
+       
+
         if (conn_res == -1 && errno == EINPROGRESS) {
             log_msg(ll_info, "peer %d connecting", k);
+            connecting = 1;
             node->ps = PEER_CONNECTING;
         } else if (conn_res == 0) {
             // connected
             log_msg(ll_info, "peer %d connected", k);
             node->ps = PEER_CONNECTED;
         } else {
+            net_event_del(l, node->peer_fd, err);
+            free(node->wire);
             free(node);
+            j += 6;
             continue;
         }
 
@@ -125,6 +181,12 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, error
         tail = &node->pi;
 
         j += 6;
+        
+        net_event_add(l,node->net, Ep_Writeable, err);
+        if(connecting){
+            node->net->connecting = 1;
+        }
+
     }
     *out = head;
 
@@ -132,18 +194,98 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, error
 cleanup:
     while (head) {
         peer_info* next = head->next;
-        free(head);
+
+        peer_state* node = (peer_state*)((char*)head - offsetof(peer_state, pi));
+
+        if (node->wire) {
+            free(node->wire->piece_hashes);
+            free(node->wire);
+        }
+
+        if (node->net) {
+            net_connection_destroy(node->net);
+        } else if (node->peer_fd >= 0) {
+            close(node->peer_fd);
+        }
+
+        free(node);
+
         head = next;
     }
     return -1;
 }
 
 int peer_make_handshake(net_event_loop* l, net_connection* n, error_t* err) {
-    int local_offset = 0;
-    char* hs_buffer = calloc(1, 69);
-    if (!hs_buffer) {
+    (void)l;
+    peer_state* pi = n->peer;
+    if (!pi) {
         err->any_err = 1;
-        err->ecode = ERR_OUT_OF_MEMORY;
+        err->ecode = ERR_IO;
+        log_msg(ll_error, "no peer state on connection");
         return -1;
     }
+
+    uint8_t ht[68] = {0};
+    const char* protocol = "BitTorrent protocol";
+    size_t local_of = 0;
+
+    ht[local_of++] = 19; /* strlen("BitTorrent protocol") */
+    memcpy(ht + local_of, protocol, 19);
+    local_of += 19;
+
+    /* 8 reserved bytes (already zero) */
+    local_of += 8;
+
+    memcpy(ht + local_of, pi->wire->info_hash, INFO_HASH_LEN);
+    local_of += INFO_HASH_LEN;
+    memcpy(ht + local_of, pi->wire->peer_id, PEER_ID_LEN);
+    local_of += PEER_ID_LEN;
+
+    assert(local_of == 68);
+
+    log_msg(ll_info, "handshake\n %02x", ht, 68);
+    memcpy((void*)n->write_buf.data, ht, 68);
+
+    n->write_buf.len = 68;
+    n->write_buf.offset = 0;
+    log_msg(ll_info, "handshake sent: %.*s", 68, ht);
+
+    io_state is = net_write(n);
+
+    if (is == NET_IO_COMPLETE) {
+        log_msg(ll_info, "handshake sent");
+        pi->wire->handshake_sent = 1;
+        return 0;
+    }
+
+    if (is == NET_IO_AGAIN)
+        return 1;
+
+    err->any_err = 1;
+    err->ecode = ERR_IO;
+    return -1;
+}
+
+int peer_parse_handshake(net_event_loop* l, net_connection* n, error_t* err) {
+    (void)l;
+    int can_read = 0;
+    io_state is = net_read(n, &can_read);
+    log_msg(ll_info, "%.*s", n->read_buf.len,n->read_buf.data);
+
+    if (is == NET_IO_COMPLETE || is == NET_IO_DATA)
+        return 0;
+    if (is == NET_IO_ERROR || is == NET_IO_CLOSED)
+        return -1;
+    if (is == NET_IO_AGAIN)
+        return 1; /* need more data */
+
+    peer_state* pi = n->peer;
+    if (!pi) {
+        err->any_err = 1;
+        err->ecode = ERR_IO;
+        log_msg(ll_error, "no peer state on connection");
+        return -1;
+    }
+
+    return 0;
 }

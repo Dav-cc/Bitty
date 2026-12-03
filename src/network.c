@@ -13,14 +13,15 @@
 #include <unistd.h>
 
 int peer_connect(uint32_t ip, uint16_t port, int* out_fd, error_t* err) {
+    log_msg(ll_info, "peer_connect--ip = %zu, port = %zu", ip, port);
     struct sockaddr_in bitty_addr = {0};
-    io_state connect_state = NET_IO_DATA;
     int fd = -1;
+    int res_val = -3;
 
     bitty_addr.sin_family = AF_INET;
 
     bitty_addr.sin_addr.s_addr = ip;
-    bitty_addr.sin_port = htons(port);
+    bitty_addr.sin_port = port;
 
     fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
 
@@ -32,10 +33,11 @@ int peer_connect(uint32_t ip, uint16_t port, int* out_fd, error_t* err) {
 
     int ret = connect(fd, (struct sockaddr*)&bitty_addr, sizeof(bitty_addr));
 
-    if (ret == 0) {
-        connect_state = NET_IO_DATA;
-    } else if (ret == -1 && errno == EINPROGRESS) {
-        connect_state = NET_IO_AGAIN;
+    if (ret == 0)
+        res_val = 0;
+    else if (ret == -1 && errno == EINPROGRESS) {
+        res_val = -1;
+
     } else {
         close(fd);
         err->any_err = 1;
@@ -51,7 +53,7 @@ int peer_connect(uint32_t ip, uint16_t port, int* out_fd, error_t* err) {
 
     *out_fd = fd;
 
-    return connect_state;
+    return res_val;
 }
 
 io_state net_connect(const char* ip, const char* port, int no_ip, int* out_fd, error_t* err) {
@@ -159,15 +161,18 @@ io_state net_read(net_connection* nc, int* can_read) {
     ssize_t recived = 0;
     while (nc->read_buf.offset < nc->read_buf.cap) {
         recived = read(nc->conn_fd, (char*)nc->read_buf.data + nc->read_buf.offset, nc->read_buf.cap - nc->read_buf.offset);
-
+        log_msg(ll_info, "read() returned: %zd", recived);
         // tracker_parse_tracker_response(&nc->read_buf, &nc->err);
+        if (recived > 0)
+            *can_read = 1;
 
         if (recived == 0)
             return NET_IO_CLOSED;
 
         if (recived == -1) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                return NET_IO_AGAIN;
+                return *can_read ? NET_IO_DATA : NET_IO_AGAIN;
+
             } else if (errno == EINTR) {
                 continue;
             } else {
@@ -188,10 +193,8 @@ io_state net_write(net_connection* nc) {
     ssize_t writed = 0;
     while (nc->write_buf.offset < nc->write_buf.len) {
         writed = write(nc->conn_fd, (char*)nc->write_buf.data + nc->write_buf.offset, nc->write_buf.len - nc->write_buf.offset);
-        log_msg(ll_info, "send returned: %zd\n", writed);
+        log_msg(ll_info, "send returned: %zd", writed);
 
-        if (writed == 0)
-            return NET_IO_CLOSED;
         if (writed == -1) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 return NET_IO_AGAIN;
@@ -293,8 +296,12 @@ void eventloop_destroy(net_event_loop* el) {
 
 int net_event_loop_process(net_event_loop* l, error_t* err) {
     int nvnts = 0;
-    nvnts = epoll_wait(l->epoll_fd, l->evs, l->events_cap, 5000);
+    nvnts = epoll_wait(l->epoll_fd, l->evs, l->events_cap, -1);
     if (nvnts == -1) {
+        if (errno == EINTR) {
+            return 0;
+        }
+        log_msg(ll_error, "epoll_wait failed: %s", strerror(errno));
         return -1;
     }
 
@@ -303,33 +310,38 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
         net_connection* n = ee->data.ptr;
         uint32_t flag = ee->events;
 
-        if (flag & EPOLLIN) {
-            if (n->on_read) {
-                int result = n->on_read(l, n, err);
-                if (result == -1 || result == 0) {
-                    log_msg(ll_error, "socket closed or there is no data to sent", strerror(errno));
+        if (flag & (EPOLLERR | EPOLLHUP)) {
+            net_event_del(l, n->conn_fd, err);
+            net_connection_destroy(n);
+            continue;
+        }
+
+        else if (flag & EPOLLOUT) {
+            if (n->connecting) {
+                int so_error = 0;
+                socklen_t len = sizeof(so_error);
+                if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) < 0) {
+                    log_msg(ll_info, "SO_ERROR: %d (%s)", so_error, strerror(so_error));
+                    log_msg(ll_error, "get sockopt failed:%s", strerror(errno));
                     net_event_del(l, n->conn_fd, err);
                     net_connection_destroy(n);
                     continue;
                 }
-            }
-        }
-        if (flag & EPOLLOUT) {
-            if (n->peer && ((peer_state*)n->peer)->ps == PEER_CONNECTING) {
-                int so_error = 0;
-                socklen_t len = sizeof(so_error);
-                if (getsockopt(n->conn_fd, SOL_SOCKET, SO_ERROR, &so_error, &len) < 0 || so_error != 0) {
-                    log_msg(ll_error, "connect failed");
-                    // TODO : free peer object;
+                if (so_error != 0) {
+                    log_msg(ll_error, "peer connection failed:%s", strerror(so_error));
                     net_event_del(l, n->conn_fd, err);
                     net_connection_destroy(n);
                     continue;
                 }
                 n->connecting = 0;
-                ((peer_state*)n->peer)->ps = PEER_CONNECTED;
+                if (n->peer) {
+                    ((peer_state*)n->peer)->ps = PEER_CONNECTED;
+                }
             }
 
             if (n->on_write) {
+                log_msg(ll_info, "EPOLLOUT: fd=%d connecting=%d peer=%p", n->conn_fd, n->connecting, n->peer);
+
                 int w_state = n->on_write(l, n, err);
                 if (w_state == 0) {
                     net_event_mod(l, n, Ep_Readable, err);
@@ -338,6 +350,21 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
                 } else {
                     net_event_del(l, n->conn_fd, err);
                     net_connection_destroy(n);
+                    continue;
+                }
+            }
+        }
+
+        else if (flag & EPOLLIN) {
+            if (n->on_read) {
+                int result = n->on_read(l, n, err);
+                if (result == -1) {
+                    log_msg(ll_error, "socket closed or there is no data to sent:%s", strerror(errno));
+                    net_event_del(l, n->conn_fd, err);
+                    net_connection_destroy(n);
+                    continue;
+                } else if (result == 1) {
+                    return 1;
                 }
             }
         }

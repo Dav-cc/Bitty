@@ -77,6 +77,12 @@ int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_
         return -1;
     }
 
+    memcpy(ti->info_hash, tm->info_hash, 20);
+    memcpy(ti->peer_id, peer_id, 20);
+    ti->left = tm->info.length;
+    ti->tm = tm;
+    *out = ti;
+
     if (custome_url) {
         ti->track_path = parse_tracker_url((const uint8_t*)tracker_utl, strlen(tracker_utl), err);
     } else {
@@ -92,15 +98,6 @@ int tracker_create_tracker_info(torrent_metadata* tm, uint8_t* peer_id, tracker_
     ti->downloaded = 0;
     ti->uploaded = 0;
 
-    ti->encoded_info_hash = raw_byte_to_percent_encoding(tm->info_hash, 20);
-    if (ti->encoded_info_hash == NULL) {
-        goto cleanup;
-    }
-
-    ti->encoded_peer_id = raw_byte_to_percent_encoding(peer_id, 20);
-    if (ti->encoded_peer_id == NULL) {
-        goto cleanup;
-    }
 
     ti->left = tm->info.length;
 
@@ -111,8 +108,6 @@ cleanup:
     err->any_err = 1;
     err->ecode = ERR_OUT_OF_MEMORY;
     log_msg(ll_error, "memory allocation failed");
-    free(ti->encoded_info_hash);
-    free(ti->encoded_peer_id);
     free(ti);
     return -1;
 }
@@ -126,6 +121,14 @@ int tracker_create_http_url(tracker_info* info, byte_buffer** out, error_t* err)
                           "tracker_create_http_url");
         return -1;
     }
+    char* encoded_info_hash = calloc(1, 20);
+    if (encoded_info_hash == NULL)
+        return -1;
+
+    char* encoded_peer_id = calloc(1, 20);
+    if (encoded_peer_id == NULL)
+        return -1;
+
     char port_str[6];
     char bdownload[20];
     char bleft[20];
@@ -135,11 +138,15 @@ int tracker_create_http_url(tracker_info* info, byte_buffer** out, error_t* err)
     snprintf(bleft, sizeof(bleft), "%zu", info->left);
     snprintf(upload, sizeof(upload), "%zu", info->uploaded);
 
+    encoded_info_hash = raw_byte_to_percent_encoding(info->info_hash, 20);
+    encoded_peer_id = raw_byte_to_percent_encoding(info->peer_id, 20);
+
     byte_buffer_append(buf, (const char*)info->track_path->path.data, info->track_path->path.length);
     byte_buffer_append(buf, "?info_hash=", 11);
-    byte_buffer_append(buf, info->encoded_info_hash, strlen(info->encoded_info_hash));
+
+    byte_buffer_append(buf, encoded_info_hash, strlen(encoded_info_hash));
     byte_buffer_append(buf, "&peer_id=", 9);
-    byte_buffer_append(buf, info->encoded_peer_id, strlen(info->encoded_peer_id));
+    byte_buffer_append(buf, encoded_peer_id, strlen(encoded_peer_id));
     byte_buffer_append(buf, "&port=", 6);
     byte_buffer_append(buf, port_str, strlen(port_str));
     byte_buffer_append(buf, "&downloaded=", 12);
@@ -151,6 +158,8 @@ int tracker_create_http_url(tracker_info* info, byte_buffer** out, error_t* err)
     byte_buffer_append(buf, "&compact=1", 10);
     byte_buffer_append(buf, "&event=started", 14);
 
+    free(encoded_info_hash);
+    free(encoded_peer_id);
     *out = buf;
     return 0;
 }
@@ -178,6 +187,7 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
         log_msg(ll_error, "error in connecting to tracker");
         return -1;
     }
+    log_msg(ll_info, "tracker connection state: %d fd=%d", istate, fd);
 
     net_connection* nc = net_connection_init(fd);
     if (!nc) {
@@ -186,6 +196,7 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
     }
 
     nc->connecting = (istate == NET_IO_AGAIN);
+    nc->ti = ti;
     nc->on_read = tracker_on_read;
     nc->on_write = tracker_on_write;
 
@@ -212,6 +223,7 @@ int tracker_get_peers(net_event_loop* l, byte_buffer* bb, tracker_info* ti, net_
     /*
      * change mod to EPOLLOUT and give this to event loop to do the job
      */
+    log_msg(ll_info, "%.*s", nc->write_buf.len, nc->write_buf.data);
     net_event_add(l, nc, Ep_Writeable, err);
 
     *out = nc;
@@ -224,7 +236,7 @@ int tracker_on_read(net_event_loop* l, net_connection* n, error_t* err) {
     io_state is = net_read(n, &can_read);
     if (is == NET_IO_ERROR) {
         // connection died
-        return -1;
+        return -2;
     }
     if (is == NET_IO_AGAIN) {
         if (n->read_buf.offset > 0) {
@@ -239,16 +251,19 @@ int tracker_on_read(net_event_loop* l, net_connection* n, error_t* err) {
     // int parse_res = tracker_parse_tracker_response(n->read_buf, &n->err);
     if (parse_res == -1) {
         log_msg(ll_info, "-1");
-        return -1;
+        return -2;
     }
+    tracker_info* ti = n->ti;
+    torrent_metadata* tm = ti ? ti->tm : NULL;
+    uint8_t* our_pid = ti ? ti->peer_id : NULL;
     peer_info* pi;
-    int p_res = peers_make_peers(l, &d_out, &pi, err);
+    int p_res = peers_make_peers(l, &d_out, &pi, tm, our_pid, err);
     if (p_res == -1) {
         log_msg(ll_info, "-1");
-        return -1;
+        return -2;
     }
 
-    return 0;
+    return -1; // so the event loop destroys it
 }
 
 int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out, error_t* err) {
@@ -256,6 +271,9 @@ int tracker_parse_tracker_response(byte_buffer bb, byte_buffer** out, error_t* e
 
     // first of all we find first line of the response , then seprate the {{Http version(sp)Status
     // Code(sp)Reason(CRLF)}}
+    // log_msg(ll_info, "%.*s", bb.len, bb.data);
+
+    log_msg(ll_info, "%.*s", bb.len, bb.data);
     uint8_t* e_resline = memmem(bb.data + local_offset, bb.len - local_offset, "\r\n", 2);
     if (!e_resline) {
         log_msg(ll_error, "Invalid respone from tracker");

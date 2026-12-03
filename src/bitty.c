@@ -4,14 +4,24 @@
 #include "log.h"
 #include "network.h"
 #include "tracker.h"
+#include <stdlib.h>
 
 #define EVENT_MAX 2048
 
+uint8_t* peer_id;
+
 int bitty_parse_file(const char* path, torrent_metadata** metadata, tracker_info** ti, byte_buffer** bout, int custom_tracker, const char* tracker_url, error_t* error) {
-    uint8_t peer_id[PEERID_LEN];
+    peer_id = malloc(PEERID_LEN);
+    if (!peer_id) {
+        error->any_err = 1;
+        error->ecode = ERR_OUT_OF_MEMORY;
+        log_msg(ll_error, "Failed to allocate peer id");
+        return -1;
+    }
     int tracker_res;
     int bencode_res = bencode_parse_metadata(path, metadata, error);
     if (bencode_res != 0) {
+        free(peer_id);
         error->any_err = 1;
         error->ecode = ERR_BENCODE_INVALID;
         log_msg(ll_error, "Failed to parse bencoded file");
@@ -19,6 +29,7 @@ int bitty_parse_file(const char* path, torrent_metadata** metadata, tracker_info
     }
     int pid_res = generate_peer_id(peer_id);
     if (pid_res != 0) {
+        free(peer_id);
         error->any_err = 1;
         error->ecode = ERR_PEERID_GENERATION;
         log_msg(ll_error, "Failed to generate peer id");

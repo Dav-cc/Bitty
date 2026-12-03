@@ -21,14 +21,16 @@ typedef struct {
 
 typedef struct {
     tracker_path* track_path;
-    char* encoded_info_hash;
-    char* encoded_peer_id;
+    uint8_t info_hash[20];
+    uint8_t peer_id[20];
 
     uint16_t port;
 
     uint64_t uploaded;
     uint64_t downloaded;
     uint64_t left;
+
+    torrent_metadata* tm;
 
 } tracker_info;
 

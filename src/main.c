@@ -1,7 +1,7 @@
 #include "bitty.h"
 #include "log.h"
 #include "network.h"
-#include "tracker.h"
+#include "peer.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     net_event_loop* l = net_event_init(2000, &err);
     net_connection* nc = NULL;
 
-    for (int i = 1; i < argc; i++) {
+        for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--tracker") == 0) {
             if (i + 1 >= argc) {
                 log_msg(ll_error, "Missing tracker address\n");
@@ -39,11 +39,11 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    int bf_parse = bitty_parse_file(tracker_torrent_file, &tm, &ti, &bout, custom_tracker, tracker_url, &err);
-    if (bf_parse != 0) {
-        log_msg(ll_error, "Error parsing torrent file: %d", err.ecode);
-        return -1;
-    }
+    // int bf_parse = bitty_parse_file(tracker_torrent_file, &tm, &ti, &bout, custom_tracker, tracker_url, &err);
+    // if (bf_parse != 0) {
+    //     log_msg(ll_error, "Error parsing torrent file: %d", err.ecode);
+    //     return -1;
+    // }
 
     int bt_run = bitty_run(l, tracker_torrent_file, &tm, &ti, &bout, custom_tracker, tracker_url, &err);
     if (bt_run != 0) {

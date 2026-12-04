@@ -13,7 +13,6 @@
 #include <unistd.h>
 
 int peer_connect(uint32_t ip, uint16_t port, int* out_fd, error_t* err) {
-    log_msg(ll_info, "peer_connect--ip = %zu, port = %zu", ip, port);
     struct sockaddr_in bitty_addr = {0};
     int fd = -1;
     int res_val = -3;
@@ -255,7 +254,6 @@ int net_event_add(net_event_loop* l, net_connection* nc, uint32_t flags, error_t
         err->ecode = ERR_EPOLL;
         return -1;
     }
-    log_msg(ll_info, "socket registered: fd=%d", nc->conn_fd);
     return 1;
 }
 
@@ -340,7 +338,6 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
             }
 
             if (n->on_write) {
-                log_msg(ll_info, "EPOLLOUT: fd=%d connecting=%d peer=%p", n->conn_fd, n->connecting, n->peer);
 
                 int w_state = n->on_write(l, n, err);
                 if (w_state == 0) {

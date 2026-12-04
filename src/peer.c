@@ -2,8 +2,8 @@
 #include "bencode.h"
 #include "log.h"
 #include "network.h"
-#include <assert.h>
 #include <arpa/inet.h>
+#include <assert.h>
 #include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -27,7 +27,7 @@ int peer_on_read(net_event_loop* l, net_connection* n, error_t* err) {
             return 0;
         }
         case PEER_ACTIVE: {
-            // TODO : HANDLE PEER WIRE PROTOCOL
+            log_msg(ll_info, "peer %d is active", n->conn_fd);
             return 0;
         }
             // shouldnt occure
@@ -143,10 +143,8 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, torre
 
         char ip[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &node->pi.p_addr.sin_addr, ip, sizeof ip);
-        log_msg(ll_info, "peer %zu: %s:%u", k, ip, ntohs(node->pi.p_addr.sin_port));
 
         int conn_res = peer_connect(node->pi.p_addr.sin_addr.s_addr, node->pi.p_addr.sin_port, &node->peer_fd, err);
-       
 
         if (conn_res == -1 && errno == EINPROGRESS) {
             log_msg(ll_info, "peer %d connecting", k);
@@ -169,9 +167,9 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, torre
             goto cleanup;
         }
         node->net->peer = node;
+        node->net->peer_state = node;
         node->net->on_read = peer_on_read;
         node->net->on_write = peer_on_write;
-        net_event_add(l, node->net, Ep_Writeable, err);
 
         if (!head) {
             head = &node->pi;
@@ -181,12 +179,11 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, torre
         tail = &node->pi;
 
         j += 6;
-        
-        net_event_add(l,node->net, Ep_Writeable, err);
-        if(connecting){
+
+        net_event_add(l, node->net, Ep_Writeable, err);
+        if (connecting) {
             node->net->connecting = 1;
         }
-
     }
     *out = head;
 
@@ -243,12 +240,10 @@ int peer_make_handshake(net_event_loop* l, net_connection* n, error_t* err) {
 
     assert(local_of == 68);
 
-    log_msg(ll_info, "handshake\n %02x", ht, 68);
     memcpy((void*)n->write_buf.data, ht, 68);
 
     n->write_buf.len = 68;
     n->write_buf.offset = 0;
-    log_msg(ll_info, "handshake sent: %.*s", 68, ht);
 
     io_state is = net_write(n);
 
@@ -270,22 +265,57 @@ int peer_parse_handshake(net_event_loop* l, net_connection* n, error_t* err) {
     (void)l;
     int can_read = 0;
     io_state is = net_read(n, &can_read);
-    log_msg(ll_info, "%.*s", n->read_buf.len,n->read_buf.data);
 
-    if (is == NET_IO_COMPLETE || is == NET_IO_DATA)
-        return 0;
-    if (is == NET_IO_ERROR || is == NET_IO_CLOSED)
-        return -1;
-    if (is == NET_IO_AGAIN)
-        return 1; /* need more data */
+    peer_state* ps = n->peer_state;
+    peer_wire_info* pw = ps->wire;
 
-    peer_state* pi = n->peer;
-    if (!pi) {
+    if (is == NET_IO_ERROR || is == NET_IO_CLOSED) {
         err->any_err = 1;
         err->ecode = ERR_IO;
-        log_msg(ll_error, "no peer state on connection");
         return -1;
     }
+    if (is == NET_IO_AGAIN) {
+        return 1;
+    }
+    const uint8_t* data = n->read_buf.data;
+    size_t len = n->read_buf.len;
+
+    if (len < 68) {
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_PEER_RESPONSE;
+        return -1;
+    }
+    size_t local_off = 0;
+    if (data[local_off] != 19) {
+        log_msg(ll_info, "invalid length in peer hadnshake response");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_PEER_RESPONSE;
+        return -1;
+    }
+    local_off += 1;
+    if (memcmp(data + local_off, "BitTorrent protocol", 19) != 0) {
+        log_msg(ll_info, "invalid PROTOCOL in peer hadnshake response");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_PEER_RESPONSE;
+        return -1;
+    }
+    local_off += 19;
+    local_off += 8; // 8 bytes reserve
+    if (memcmp(data + local_off, pw->info_hash, 20) != 0) {
+        log_msg(ll_info, "invalid info hash in peer response");
+        err->any_err = 1;
+        err->ecode = ERR_INVALID_PEER_RESPONSE;
+        return -1;
+    }
+    local_off += 20;
+
+    memmove(pw->remote_peer_id, data + local_off, 20);
+    pw->remote_peer_id_set = 1;
+
+    log_msg(ll_info, "remote peer id set");
+
+    local_off += 20;
+    n->read_buf.offset = local_off;
 
     return 0;
 }

@@ -36,6 +36,7 @@ struct net_connection_t {
     error_t err;
     void* peer;
     void* ti;
+    void* peer_state;
 };
 
 int peer_connect(uint32_t ip, uint16_t port, int* out_fd, error_t* err);

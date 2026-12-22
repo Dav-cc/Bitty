@@ -10,7 +10,7 @@ int buffer_init(byte_buffer* buffer_addr, size_t cap) {
         return -1;
 
     buffer_addr->data = calloc(1, cap);
-    if (!buffer_addr)
+    if (!buffer_addr->data)
         return -1;
 
     buffer_addr->len = 0;

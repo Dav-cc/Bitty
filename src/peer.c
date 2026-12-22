@@ -11,6 +11,19 @@
 #include <unistd.h>
 
 int peer_on_read(net_event_loop* l, net_connection* n, error_t* err) {
+
+    int can_read = 0;
+    io_state is = net_read(n, &can_read);
+    if (is == NET_IO_ERROR) {
+        // connection died
+        return -2;
+    }
+    if (is == NET_IO_AGAIN) {
+        if (n->read_buf.offset > 0) {
+            return 1;
+        }
+    }
+
     peer_state* pi = n->peer;
     switch (pi->ps) {
         case PEER_HANDSHAKING: {
@@ -23,16 +36,24 @@ int peer_on_read(net_event_loop* l, net_connection* n, error_t* err) {
                 // return 1;
                 return 0;
             }
+            log_msg(ll_info, "peer %d is active", n->conn_fd);
             pi->ps = PEER_ACTIVE;
             return 0;
         }
         case PEER_ACTIVE: {
-            log_msg(ll_info, "peer %d is active", n->conn_fd);
+            int res = peer_manage_messages(l, n, err);
+            if (res == 1) {
+                return 1;
+            } else if (res == -1) {
+                return -1;
+            }
             return 0;
         }
             // shouldnt occure
         case PEER_CONNECTED:
         case PEER_CONNECTING:
+
+            // error or ddisconnecting from peer
         case PEER_ERROR:
         case PEER_DISCONNECTED:
             return -1;
@@ -60,8 +81,8 @@ int peer_on_write(net_event_loop* l, net_connection* n, error_t* err) {
 
         case PEER_CONNECTING:
         case PEER_HANDSHAKING:
-
             return 0;
+
         case PEER_ERROR:
         case PEER_DISCONNECTED:
             return -1;
@@ -140,6 +161,11 @@ int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, torre
         node->wire->they_intrested = 0;
         node->wire->am_chocking = 1;
         node->wire->pieces_downloaded = 0;
+
+        size_t pcc = (node->wire->total_length / node->wire->piece_length);
+        size_t bfield = (pcc + 7) / 8;
+
+        node->wire->bitfield = calloc(1, (bfield));
 
         char ip[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &node->pi.p_addr.sin_addr, ip, sizeof ip);
@@ -263,20 +289,10 @@ int peer_make_handshake(net_event_loop* l, net_connection* n, error_t* err) {
 
 int peer_parse_handshake(net_event_loop* l, net_connection* n, error_t* err) {
     (void)l;
-    int can_read = 0;
-    io_state is = net_read(n, &can_read);
 
     peer_state* ps = n->peer_state;
     peer_wire_info* pw = ps->wire;
 
-    if (is == NET_IO_ERROR || is == NET_IO_CLOSED) {
-        err->any_err = 1;
-        err->ecode = ERR_IO;
-        return -1;
-    }
-    if (is == NET_IO_AGAIN) {
-        return 1;
-    }
     const uint8_t* data = n->read_buf.data;
     size_t len = n->read_buf.len;
 
@@ -316,6 +332,89 @@ int peer_parse_handshake(net_event_loop* l, net_connection* n, error_t* err) {
 
     local_off += 20;
     n->read_buf.offset = local_off;
+
+    return 0;
+}
+
+int peer_manage_messages(net_event_loop* l, net_connection* n, error_t* err) {
+    (void)l, (void)err;
+    while (1) {
+
+        peer_state* pi = n->peer;
+        peer_wire_info* pwi = pi->wire;
+        peer_msg pm;
+        int res = peer_parse_message(n, &pm);
+
+        if (res != 0)
+            return res;
+
+        switch (pm.id) {
+            case MS_BITFIELD: {
+                memcpy(pwi->bitfield, (uint8_t*)pm.payload, pm.len);
+
+            } break;
+            case MS_CHOKE: {
+                log_msg(ll_info, "Msg from peer %d was choke", n->conn_fd);
+            } break;
+            case MS_HAVE: {
+                log_msg(ll_info, "Msg from peer %d was have", n->conn_fd);
+            } break;
+            case MS_UNCHOKE: {
+                log_msg(ll_info, "Msg from peer %d was unchoked", n->conn_fd);
+            } break;
+            case MS_INTERESTED: {
+                log_msg(ll_info, "Msg from peer %d was intrested", n->conn_fd);
+            } break;
+            case MS_NOT_INTERESTED: {
+                log_msg(ll_info, "Msg from peer %d was not intrested", n->conn_fd);
+            } break;
+            case MS_PIECE: {
+                log_msg(ll_info, "Msg from peer %d was piece", n->conn_fd);
+            } break;
+            case MS_REQUEST: {
+                log_msg(ll_info, "Msg from peer %d was request", n->conn_fd);
+            } break;
+            case MS_CANCEL: {
+                log_msg(ll_info, "Msg from peer %d was cancel", n->conn_fd);
+            } break;
+            case MS_KEEP_ALIVE: {
+                log_msg(ll_info, "Msg from peer %d was keep alive", n->conn_fd);
+            } break;
+
+            default:
+                return -1;
+        }
+    }
+    return 0;
+}
+
+int peer_parse_message(net_connection* n, peer_msg* pm) {
+    size_t available = n->read_buf.len - n->read_buf.offset;
+    if (available < 4)
+        return 1;
+
+    uint32_t msg_len = 0;
+    memcpy(&msg_len, n->read_buf.data + n->read_buf.offset, 4);
+    msg_len = ntohl(msg_len);
+
+    if (msg_len == 0) {
+        pm->id = MS_KEEP_ALIVE;
+        pm->len = 0;
+        pm->payload = NULL;
+        n->read_buf.offset += 4;
+        return 0;
+    }
+    uint32_t total_size = msg_len + 4;
+
+    if (available < total_size)
+        return 1;
+
+    pm->id = n->read_buf.data[n->read_buf.offset + 4];
+    pm->len = msg_len - 1;
+
+    pm->payload = pm->len ? n->read_buf.data + n->read_buf.offset + 5 : NULL;
+
+    n->read_buf.offset += total_size;
 
     return 0;
 }

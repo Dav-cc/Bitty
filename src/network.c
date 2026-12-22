@@ -159,9 +159,7 @@ io_state net_connect(const char* ip, const char* port, int no_ip, int* out_fd, e
 io_state net_read(net_connection* nc, int* can_read) {
     ssize_t recived = 0;
     while (nc->read_buf.offset < nc->read_buf.cap) {
-        recived = read(nc->conn_fd, (char*)nc->read_buf.data + nc->read_buf.offset, nc->read_buf.cap - nc->read_buf.offset);
-        log_msg(ll_info, "read() returned: %zd", recived);
-        // tracker_parse_tracker_response(&nc->read_buf, &nc->err);
+        recived = read(nc->conn_fd, (char*)nc->read_buf.data + nc->read_buf.len, nc->read_buf.cap - nc->read_buf.len);
         if (recived > 0)
             *can_read = 1;
 
@@ -180,8 +178,7 @@ io_state net_read(net_connection* nc, int* can_read) {
                 return NET_IO_ERROR;
             }
         }
-        nc->read_buf.offset += recived;
-        nc->read_buf.len = nc->read_buf.offset;
+        nc->read_buf.len += recived;
     }
     if (recived > 0)
         *can_read = 1;
@@ -192,7 +189,6 @@ io_state net_write(net_connection* nc) {
     ssize_t writed = 0;
     while (nc->write_buf.offset < nc->write_buf.len) {
         writed = write(nc->conn_fd, (char*)nc->write_buf.data + nc->write_buf.offset, nc->write_buf.len - nc->write_buf.offset);
-        log_msg(ll_info, "send returned: %zd", writed);
 
         if (writed == -1) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -314,7 +310,7 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
             continue;
         }
 
-        else if (flag & EPOLLOUT) {
+        if (flag & EPOLLOUT) {
             if (n->connecting) {
                 int so_error = 0;
                 socklen_t len = sizeof(so_error);
@@ -352,7 +348,7 @@ int net_event_loop_process(net_event_loop* l, error_t* err) {
             }
         }
 
-        else if (flag & EPOLLIN) {
+        if (flag & EPOLLIN) {
             if (n->on_read) {
                 int result = n->on_read(l, n, err);
                 if (result == -1) {

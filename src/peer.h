@@ -40,7 +40,8 @@ typedef struct peer_wire_info {
     uint32_t piece_count;  // how many pieces total
     uint8_t* piece_hashes; // array of SHA-1 hashes
 
-    byte_buffer bitfield; // 1 bit per piece
+    // byte_buffer bitfield; // 1 bit per piece
+    uint8_t* bitfield;
 
     // download
     uint32_t pieces_downloaded;
@@ -72,10 +73,31 @@ typedef struct {
     net_connection* net;
 } peer_state;
 
+typedef enum {
+    MS_CHOKE = 0,
+    MS_UNCHOKE,
+    MS_INTERESTED,
+    MS_NOT_INTERESTED,
+    MS_HAVE,
+    MS_BITFIELD,
+    MS_REQUEST,
+    MS_PIECE,
+    MS_CANCEL,
+    MS_KEEP_ALIVE,
+} peer_msg_id;
+
+typedef struct {
+    peer_msg_id id;
+    uint32_t len;
+    const uint8_t* payload;
+} peer_msg;
+
 int peers_make_peers(net_event_loop* l, byte_dict** dict, peer_info** out, torrent_metadata* tm, uint8_t* our_pid, error_t* err);
 int peer_send_hadshak(peer_state* ps);
 int peer_on_read(net_event_loop* l, net_connection* n, error_t* err);
 int peer_make_handshake(net_event_loop* l, net_connection* n, error_t* err);
 int peer_parse_handshake(net_event_loop* l, net_connection* n, error_t* err);
+int peer_manage_messages(net_event_loop* l, net_connection* n, error_t* err);
+int peer_parse_message(net_connection* n, peer_msg* pm);
 
 #endif // BITTY_PEERS_H
